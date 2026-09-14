@@ -193,14 +193,17 @@ protocol) into this schema, mapping the `*_apamin_*` columns to
 local CSV export:
 
 ```bash
-python scripts/sheet_to_long.py --tab cells_cisplatin --out scripts/recordings_cisplatin.csv
-python scripts/batch_intrinsic.py --sheet scripts/recordings_cisplatin.csv --validate-only --limit 0
-python scripts/batch_intrinsic.py --sheet scripts/recordings_cisplatin.csv --limit 0
+python scripts/sheet_to_long.py --tab cells_cisplatin   # -> scripts/recordings_cells_cisplatin.csv
+python scripts/batch_intrinsic.py --sheet scripts/recordings_cells_cisplatin.csv --validate-only --limit 0
+python scripts/batch_intrinsic.py --sheet scripts/recordings_cells_cisplatin.csv --limit 0
 ```
 
 ```bash
-python scripts/sheet_to_long.py --sheet scripts/cells_forsberg.csv --out scripts/recordings.csv
+python scripts/sheet_to_long.py --sheet scripts/cells_forsberg.csv   # -> scripts/recordings.csv
 ```
+
+Each tab gets its own manifest by default, so converting one never overwrites
+another's. `--out` still takes an explicit path.
 
 #### Two filename conventions
 

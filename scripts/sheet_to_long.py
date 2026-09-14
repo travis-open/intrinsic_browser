@@ -34,12 +34,14 @@ their own tables (``cells``, ``mice``) and are joined by key downstream.
 Usage
 -----
     # straight from the workbook, by tab name
+    # -> scripts/recordings_cells_cisplatin.csv
     conda run --no-capture-output -n intrinsic_props python scripts/sheet_to_long.py \
-        --tab cells_cisplatin --out scripts/recordings_cisplatin.csv
+        --tab cells_cisplatin
 
     # or from a local export, which also works offline
+    # -> scripts/recordings.csv
     conda run --no-capture-output -n intrinsic_props python scripts/sheet_to_long.py \
-        --sheet scripts/cells_forsberg.csv --out scripts/recordings.csv
+        --sheet scripts/cells_forsberg.csv
 """
 
 from __future__ import annotations
@@ -255,6 +257,23 @@ def missing_files(long_df: pd.DataFrame) -> list[tuple[str, str]]:
     return missing
 
 
+def default_stem(tab: str | None) -> str:
+    """Manifest filename stem to use when ``--out`` is not given.
+
+    Each tab gets its own manifest, so converting one never silently
+    overwrites another's -- the tabs are separate experiments, not revisions
+    of one dataset. ``--sheet`` keeps the historical ``recordings.csv``, a
+    local export having no tab name to key on.
+
+    A tab name is a workbook label rather than a filename, so anything outside
+    ``[A-Za-z0-9._-]`` is folded to an underscore before it reaches a path.
+    """
+    if not tab:
+        return "recordings"
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", tab).strip("._-")
+    return f"recordings_{safe}" if safe else "recordings"
+
+
 def load_sheet(args: argparse.Namespace) -> pd.DataFrame:
     """Read the wide sheet from the live workbook or from a local export."""
     if args.tab:
@@ -291,8 +310,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--out",
         type=Path,
-        default=REPO_ROOT / "scripts" / "recordings.csv",
-        help="Long manifest to write (default: scripts/recordings.csv)",
+        default=None,
+        help="Long manifest to write (default: scripts/recordings_<tab>.csv "
+             "for --tab, scripts/recordings.csv for --sheet)",
     )
     parser.add_argument(
         "--check-files",
@@ -301,6 +321,8 @@ def main(argv: list[str] | None = None) -> int:
         help="Report manifest rows whose ABF is not on disk (default: on)",
     )
     args = parser.parse_args(argv)
+    if args.out is None:
+        args.out = REPO_ROOT / "scripts" / f"{default_stem(args.tab)}.csv"
 
     sheet = load_sheet(args)
     long_df, unresolved = wide_to_long(sheet)
