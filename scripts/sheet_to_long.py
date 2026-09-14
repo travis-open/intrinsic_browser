@@ -52,12 +52,12 @@ import pandas as pd
 # seq orders blocks within a cell; condition names them. Both are free to grow:
 # a wash column would be ("ramp", "wash", 2), a second drug ("ramp", "ttx", 3).
 WIDE_COLUMN_MAP = {
-    "free_run_file": ("free_run", "baseline", 0),
-    "hyperpol_file": ("hyperpol", "baseline", 0),
-    "small_steps_file": ("small_steps", "baseline", 0),
-    "ramp_file": ("ramp", "baseline", 0),
-    "sagIh_file": ("sagIh", "baseline", 0),
-    "SK_VC_file": ("SK_VC", "baseline", 0),
+    "free_run_file": ("free_run", "control", 0),
+    "hyperpol_file": ("hyperpol", "control", 0),
+    "small_steps_file": ("small_steps", "control", 0),
+    "ramp_file": ("ramp", "control", 0),
+    "sagIh_file": ("sagIh", "control", 0),
+    "SK_VC_file": ("SK_VC", "control", 0),
     "small_steps_apamin_file": ("small_steps", "apamin", 1),
     "ramp_apamin_file": ("ramp", "apamin", 1),
     "hyperpol_apamin_file": ("hyperpol", "apamin", 1),
@@ -67,7 +67,7 @@ WIDE_COLUMN_MAP = {
 
 # condition -> drug label written into the long sheet. Passthrough only; no
 # code interprets it.
-CONDITION_DRUG = {"baseline": "", "apamin": "apamin"}
+CONDITION_DRUG = {"control": "", "apamin": "apamin"}
 
 # Display/sort order for protocols in the generated sheet. Purely cosmetic --
 # the batch driver imposes its own execution order.

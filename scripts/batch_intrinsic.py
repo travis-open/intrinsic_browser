@@ -9,7 +9,7 @@ The block model
 ---------------
 The unit of analysis is a **block**: ``(cell_id, seq)`` -- the set of protocol
 files acquired together at one timepoint, labelled by a free-text
-``condition``. A cell measured at baseline and again in apamin has two blocks
+``condition``. A cell measured in control and again in apamin has two blocks
 and produces two output rows.
 
 ``seq`` orders blocks within a cell (0, 1, 2 ...); ``condition`` names them. Two
@@ -19,7 +19,7 @@ names, so a new drug -- or a third, or a time course -- needs no code change.
 
 Each block gets its own ``Cell`` object holding at most one file per protocol,
 so ``Cell``'s last-wins ``results[...][-1]`` semantics stay harmless. Blank
-``seq``/``condition`` collapse to a single ``baseline`` block per cell, which is
+``seq``/``condition`` collapse to a single ``control`` block per cell, which is
 the old one-row-per-cell behaviour exactly.
 
 Per block, for every protocol row naming an existing ABF file:
@@ -51,7 +51,7 @@ A long CSV, one row per ABF file, with columns:
     cell_id, abf_folder, abf_file, protocol, condition, seq,
     drug, concentration, exclude, notes
 
-``condition`` defaults to ``baseline`` and ``seq`` to ``0`` when blank;
+``condition`` defaults to ``control`` and ``seq`` to ``0`` when blank;
 ``drug``/``concentration``/``notes`` are uninterpreted passthrough; a non-blank
 ``exclude`` drops that recording. Generate one from the old wide cell sheet
 with ``scripts/sheet_to_long.py``.
@@ -76,8 +76,8 @@ Examples
     # Test run: first 3 blocks, all protocols
     ... python scripts/batch_intrinsic.py
 
-    # Baseline only, explicit cells (reproduces the pre-block-model output)
-    ... python scripts/batch_intrinsic.py --conditions baseline \
+    # Control only, explicit cells (reproduces the pre-block-model output)
+    ... python scripts/batch_intrinsic.py --conditions control \
         --cells 20260607_cell7_JMT,20260610_cell5_JMT
 
     # Everything in the manifest
@@ -125,7 +125,7 @@ MANIFEST_COLUMNS = [
     "notes",
 ]
 
-DEFAULT_CONDITION = "baseline"
+DEFAULT_CONDITION = "control"
 
 IDENTITY_COLUMNS = [
     "cell_id",
@@ -838,7 +838,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--cells", default="",
                         help="Comma-separated cell_id list. Overrides --limit ordering.")
     parser.add_argument("--conditions", default="",
-                        help="Comma-separated condition list (e.g. baseline,apamin)")
+                        help="Comma-separated condition list (e.g. control,apamin)")
     parser.add_argument("--limit", type=int, default=3,
                         help="First N blocks (default: 3; 0 = no limit)")
     parser.add_argument("--validate-only", action="store_true",

@@ -155,7 +155,7 @@ over a manifest of recordings.
 
 The unit of analysis is a **block**: `(cell_id, seq)` — the set of protocol files
 acquired together at one timepoint, labelled by a free-text `condition`. A cell
-measured at baseline and again after a drug has two blocks and produces two rows
+measured in control and again after a drug has two blocks and produces two rows
 of output.
 
 - `seq` orders blocks within a cell (0, 1, 2 …). `condition` names them. Two
@@ -164,7 +164,7 @@ of output.
 - `condition` is never parsed or enumerated in code, so a new drug — or a third,
   or a time course — needs no code change. Drug identity is data, not schema.
 - Each block gets its own `Cell` object holding at most one file per protocol.
-- Blank `seq`/`condition` collapse to a single `baseline` block per cell, which
+- Blank `seq`/`condition` collapse to a single `control` block per cell, which
   is the one-row-per-cell behaviour of the pre-block-model pipeline exactly.
 
 ### The manifest
@@ -177,7 +177,7 @@ A long CSV, **one row per ABF file**:
 | `abf_folder` | yes | directory holding the file |
 | `abf_file` | yes | one filename — no lists |
 | `protocol` | yes | `small_steps`, `ramp`, `sagIh`, `hyperpol`, `free_run` |
-| `condition` | no | free text; blank → `baseline` |
+| `condition` | no | free text; blank → `control` |
 | `seq` | no | block index within the cell; blank → `0` |
 | `drug` | no | uninterpreted passthrough |
 | `concentration` | no | uninterpreted passthrough |
@@ -220,16 +220,43 @@ The GUI writes the same per-block summaries (see
 [Conditions in the viewer](#conditions-in-the-viewer)), so hand-analyzed and
 batch-analyzed cells can be aggregated together.
 
+### Paired comparisons
+
 Because the feature columns are the same regardless of how many conditions a cell
-has, a paired comparison is a pivot:
+has, a paired comparison is a pivot. For a single feature that is one line:
 
 ```python
 import pandas as pd
 
-df = pd.read_csv("test_outputs/long_full/batch_summary.csv")
+df = pd.read_csv("test_outputs/control_apamin/batch_summary.csv")
 wide = df.pivot(index="cell_id", columns="condition", values="ahp__mean_mahp_delta_mV")
-wide["delta"] = wide["apamin"] - wide["baseline"]
+wide["delta"] = wide["apamin"] - wide["control"]
 ```
+
+`scripts/pair_conditions.py` does it for *every* feature at once, writing
+`paired_summary.csv` beside the batch summary — one row per cell, with
+`X__control`, `X__apamin` and `X__delta` (apamin − control) for each feature:
+
+```bash
+python scripts/pair_conditions.py --summary test_outputs/control_apamin/batch_summary.csv
+```
+
+- The two labels are arguments (`--control`, `--drug`), not constants, so a
+  wash-out or a second blocker pairs the same way with no code change.
+- A delta is written only where both sides are numeric. Booleans
+  (`vrest__ap_detected`, `ahp__any_window_truncated`) carry both values and no
+  delta, and a blank on either side gives a blank delta — never a `0`, which
+  would read as "measured, no drug effect".
+- Cells with only one condition still get a row, with the other half blank, so
+  the file shows how much of the dataset is unpaired.
+- Where a cell has two blocks of one condition (a wash-in time course), the
+  earliest `seq` is used and the rest are named in the `note` column.
+- It reads only `batch_summary.csv`, never ABFs, so it is cheap to re-run.
+
+It prints a coverage report: how many cells are paired, which features have no
+delta in any cell (the sheet has no `free_run_apamin_file`, so every `vrest__*`
+delta is blank by construction), which paired cells have a drug block with no
+analyzable protocol, and the median within-cell change per feature.
 
 ---
 
