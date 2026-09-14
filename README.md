@@ -187,15 +187,39 @@ A long CSV, **one row per ABF file**:
 Cell- and animal-level metadata (`mouse_id`, `treatment`, `sex`, cell type) stay
 in their own tables and are joined on `cell_id` / `mouse_id` downstream.
 
-`scripts/sheet_to_long.py` converts the older wide cell sheet (one column per
+`scripts/sheet_to_long.py` converts the wide cell sheet (one column per
 protocol) into this schema, mapping the `*_apamin_*` columns to
-`condition=apamin, seq=1`.
+`condition=apamin, seq=1`. It reads a tab straight from the workbook, or a
+local CSV export:
+
+```bash
+python scripts/sheet_to_long.py --tab cells_cisplatin --out scripts/recordings_cisplatin.csv
+python scripts/batch_intrinsic.py --sheet scripts/recordings_cisplatin.csv --validate-only --limit 0
+python scripts/batch_intrinsic.py --sheet scripts/recordings_cisplatin.csv --limit 0
+```
 
 ```bash
 python scripts/sheet_to_long.py --sheet scripts/cells_forsberg.csv --out scripts/recordings.csv
-python scripts/batch_intrinsic.py --validate-only --limit 0
-python scripts/batch_intrinsic.py --limit 0
 ```
+
+#### Two filename conventions
+
+Which one a row uses is decided by whether it carries a `file_name_header`, so
+both can coexist in one sheet:
+
+| convention | `file_name_header` | `*_file` cell | resolves to |
+|---|---|---|---|
+| full name | absent | `2026_06_07_0092.abf` | as written |
+| header + index | `2026_07_31_` | `0` | `2026_07_31_0000.abf` |
+
+The index is zero-padded to four digits and the header is concatenated
+verbatim — it is an opaque prefix, not a date, so `RDG_2026_08_05_` and
+`Elder_2026_08_07_` work the same way. Bracketed cells (`[8, 9]`) expand to one
+row each under either convention.
+
+Conversion reports any entry it cannot resolve and, unless you pass
+`--no-check-files`, every manifest row whose ABF is not on disk. That check
+covers `SK_VC` rows too, which `--validate-only` skips for want of an analyzer.
 
 `--validate-only` checks the manifest and every file path without loading sample
 data: it reports blocks whose `condition` is inconsistent, blocks naming the same

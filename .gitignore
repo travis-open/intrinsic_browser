@@ -19,4 +19,4 @@ test_outputs/
 # exports of a Google Sheet, so the sheet is the source of truth, not git.
 # Regenerate the long manifest with scripts/sheet_to_long.py.
 scripts/cells*.csv
-scripts/recordings.csv
+scripts/recordings*.csv

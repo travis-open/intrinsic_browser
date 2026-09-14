@@ -18,6 +18,9 @@ What the conversion does
   ``WIDE_COLUMN_MAP`` to a ``(protocol, condition, seq)`` triple. The existing
   ``*_apamin_*`` columns -- which no code has ever read -- become
   ``condition=apamin, seq=1`` rows.
+* Each entry is resolved to a filename by ``build_filename``. Two conventions
+  coexist in the workbook, chosen per *row*: a full ``*.abf`` name, or a bare
+  file index expanded against that row's ``file_name_header``.
 * Bracketed multi-file cells (``"[a.abf, b.abf]"``, sometimes with trailing
   whitespace) are *expanded* into one row each. The old pipeline dropped these
   outright; here nothing is silently lost, and a genuine duplicate protocol
@@ -30,6 +33,11 @@ their own tables (``cells``, ``mice``) and are joined by key downstream.
 
 Usage
 -----
+    # straight from the workbook, by tab name
+    conda run --no-capture-output -n intrinsic_props python scripts/sheet_to_long.py \
+        --tab cells_cisplatin --out scripts/recordings_cisplatin.csv
+
+    # or from a local export, which also works offline
     conda run --no-capture-output -n intrinsic_props python scripts/sheet_to_long.py \
         --sheet scripts/cells_forsberg.csv --out scripts/recordings.csv
 """
@@ -38,6 +46,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import re
 import sys
 from pathlib import Path
 
@@ -64,6 +73,20 @@ WIDE_COLUMN_MAP = {
     "sagIh_apamin_file": ("sagIh", "apamin", 1),
     "SK_VC_apamin_file": ("SK_VC", "apamin", 1),
 }
+
+# Optional wide column holding the shared filename prefix for a row. Absent
+# from the older tabs, which spell every filename out in full.
+HEADER_COLUMN = "file_name_header"
+
+# A bare file index, tolerating the trailing ".0" that a mixed-type column can
+# pick up on the round trip through Excel.
+INDEX_RE = re.compile(r"\d+(?:\.0)?")
+
+# The live workbook. The xlsx endpoint -- rather than ``export?format=csv&gid=``
+# -- lets a tab be chosen by name and sidesteps the CSV endpoint's redirect
+# caching, the same reasoning the aggregation notebooks record.
+WORKBOOK_ID = "1ja0srW9ut32qgVTGo8S9QUov1KxRvyKNUySP9Rx-uOM"
+XLSX_URL = "https://docs.google.com/spreadsheet/ccc?key={key}&output=xlsx"
 
 # condition -> drug label written into the long sheet. Passthrough only; no
 # code interprets it.
@@ -96,18 +119,55 @@ def _blank(value) -> bool:
 
 
 def split_files(value: str) -> list[str]:
-    """Split a ``*_file`` cell into individual ABF filenames.
+    """Split a ``*_file`` cell into individual entries.
 
     Handles the bracketed-list convention used for apamin pairs,
-    ``"[a.abf, b.abf]"``, including the trailing spaces that appear in the real
-    sheet. A plain single filename comes back as a one-element list.
+    ``"[a.abf, b.abf]"`` or ``"[8, 9]"``, including the trailing spaces that
+    appear in the real sheet. A plain single entry comes back as a one-element
+    list.
     """
     val = str(value).strip().strip("[]").strip()
     return [part.strip() for part in val.split(",") if part.strip()]
 
 
-def wide_to_long(sheet: pd.DataFrame) -> pd.DataFrame:
-    """Expand the wide cell sheet into one row per ABF file."""
+def build_filename(value: str, header: str) -> str:
+    """Resolve one ``*_file`` entry to an ABF filename.
+
+    Two conventions coexist in the workbook, chosen per *row* by whether that
+    row carries a ``file_name_header``:
+
+    * full name -- ``"2026_06_07_0092.abf"``, used by ``cells_forsberg``, which
+      has no header column at all.
+    * header + index -- header ``"2026_07_31_"`` and ``0`` give
+      ``"2026_07_31_0000.abf"``, used by ``cells_cisplatin`` and
+      ``cells_std_acsf``, where one prefix is shared by a day of recordings.
+
+    The header is an opaque literal prefix, not a date -- ``RDG_2026_08_05_``
+    and ``Elder_2026_08_07_`` are both real -- so it is concatenated verbatim
+    and no separator is invented.
+
+    An entry that already names a file wins over the header, so a row is free
+    to mix the two. Anything else raises ``ValueError``; the caller supplies the
+    row context.
+    """
+    text = str(value).strip()
+    if text.lower().endswith(".abf"):
+        return text
+    if INDEX_RE.fullmatch(text):
+        if not header:
+            raise ValueError(f"file index {text!r} but the row has no {HEADER_COLUMN}")
+        return f"{header}{int(float(text)):04d}.abf"
+    raise ValueError(f"{text!r} is neither an .abf filename nor a file index")
+
+
+def wide_to_long(sheet: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+    """Expand the wide cell sheet into one row per ABF file.
+
+    Returns the long frame plus a list of ``(cell_id, column, reason)`` for
+    entries that could not be resolved to a filename. Those are skipped rather
+    than fatal: one malformed cell should not cost you the rest of the sheet,
+    and the caller prints them.
+    """
     known = [c for c in WIDE_COLUMN_MAP if c in sheet.columns]
     if not known:
         raise SystemExit(
@@ -115,12 +175,16 @@ def wide_to_long(sheet: pd.DataFrame) -> pd.DataFrame:
         )
 
     rows: list[dict] = []
+    unresolved: list[tuple[str, str, str]] = []
     for _, row in sheet.iterrows():
         cell_id = "" if _blank(row.get("cell_id")) else str(row["cell_id"]).strip()
         if not cell_id:
             continue
         abf_folder = (
             "" if _blank(row.get("abf_folder")) else str(row["abf_folder"]).strip()
+        )
+        header = (
+            "" if _blank(row.get(HEADER_COLUMN)) else str(row[HEADER_COLUMN]).strip()
         )
 
         # The wide sheet's per-cell `exclusion` is a QC verdict on the whole
@@ -139,7 +203,12 @@ def wide_to_long(sheet: pd.DataFrame) -> pd.DataFrame:
             if _blank(raw):
                 continue
             protocol, condition, seq = WIDE_COLUMN_MAP[column]
-            for abf_file in split_files(raw):
+            for entry in split_files(raw):
+                try:
+                    abf_file = build_filename(entry, header)
+                except ValueError as exc:
+                    unresolved.append((cell_id, column, str(exc)))
+                    continue
                 rows.append(
                     {
                         "cell_id": cell_id,
@@ -157,7 +226,7 @@ def wide_to_long(sheet: pd.DataFrame) -> pd.DataFrame:
 
     long_df = pd.DataFrame(rows, columns=LONG_COLUMNS)
     if long_df.empty:
-        return long_df
+        return long_df, unresolved
 
     rank = {p: i for i, p in enumerate(PROTOCOL_SORT)}
     long_df = (
@@ -165,18 +234,59 @@ def wide_to_long(sheet: pd.DataFrame) -> pd.DataFrame:
         .sort_values(["cell_id", "seq", "_p", "abf_file"])
         .drop(columns="_p")
     )
-    return long_df.reset_index(drop=True)
+    return long_df.reset_index(drop=True), unresolved
+
+
+def missing_files(long_df: pd.DataFrame) -> list[tuple[str, str]]:
+    """Return ``(cell_id, path)`` for every manifest row whose ABF is absent.
+
+    ``batch_intrinsic.py --validate-only`` checks existence too, but only for
+    protocols that have an analyzer *and* were requested, so ``SK_VC`` rows are
+    never covered there. Checking at conversion time catches a mistyped file
+    index while the sheet is still in front of you.
+    """
+    missing: list[tuple[str, str]] = []
+    for _, row in long_df.iterrows():
+        folder, name = row["abf_folder"], row["abf_file"]
+        if not folder:
+            missing.append((row["cell_id"], f"<blank abf_folder>\\{name}"))
+        elif not (Path(folder) / name).exists():
+            missing.append((row["cell_id"], str(Path(folder) / name)))
+    return missing
+
+
+def load_sheet(args: argparse.Namespace) -> pd.DataFrame:
+    """Read the wide sheet from the live workbook or from a local export."""
+    if args.tab:
+        url = XLSX_URL.format(key=args.workbook)
+        print(f"Reading tab {args.tab!r} from the workbook...")
+        try:
+            return pd.read_excel(url, sheet_name=args.tab, dtype=str)
+        except ValueError as exc:  # unknown tab name
+            raise SystemExit(f"Could not read tab {args.tab!r}: {exc}")
+    if not args.sheet.exists():
+        raise SystemExit(f"Sheet not found: {args.sheet}")
+    return pd.read_csv(args.sheet, dtype=str)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--tab",
+        help="Workbook tab to fetch and convert, e.g. cells_cisplatin",
+    )
+    source.add_argument(
         "--sheet",
         type=Path,
-        default=REPO_ROOT / "scripts" / "cells_forsberg.csv",
-        help="Wide cell sheet to convert (default: scripts/cells_forsberg.csv)",
+        help="Local wide cell sheet (CSV export) to convert",
+    )
+    parser.add_argument(
+        "--workbook",
+        default=WORKBOOK_ID,
+        help="Google Sheets workbook id for --tab (default: the lab workbook)",
     )
     parser.add_argument(
         "--out",
@@ -184,13 +294,22 @@ def main(argv: list[str] | None = None) -> int:
         default=REPO_ROOT / "scripts" / "recordings.csv",
         help="Long manifest to write (default: scripts/recordings.csv)",
     )
+    parser.add_argument(
+        "--check-files",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Report manifest rows whose ABF is not on disk (default: on)",
+    )
     args = parser.parse_args(argv)
 
-    if not args.sheet.exists():
-        raise SystemExit(f"Sheet not found: {args.sheet}")
+    sheet = load_sheet(args)
+    long_df, unresolved = wide_to_long(sheet)
 
-    sheet = pd.read_csv(args.sheet, dtype=str)
-    long_df = wide_to_long(sheet)
+    if unresolved:
+        print(f"\n=== {len(unresolved)} entry(ies) could not be resolved to a filename ===")
+        for cell_id, column, reason in unresolved:
+            print(f"  {cell_id}  {column}: {reason}")
+
     if long_df.empty:
         raise SystemExit("Conversion produced no rows -- is this the right sheet?")
 
@@ -204,6 +323,15 @@ def main(argv: list[str] | None = None) -> int:
     print("\n  by condition / protocol:")
     for (condition, protocol), n in long_df.groupby(["condition", "protocol"]).size().items():
         print(f"    {condition:>10}  {protocol:<12} {n}")
+
+    if args.check_files:
+        missing = missing_files(long_df)
+        if missing:
+            print(f"\n=== {len(missing)} file(s) not found ===")
+            for cell_id, path in missing:
+                print(f"  {cell_id}  {path}")
+        else:
+            print(f"\n  all {len(long_df)} file(s) found on disk")
 
     counts = long_df.groupby(["cell_id", "seq", "protocol"]).size()
     dupes = counts[counts > 1]
