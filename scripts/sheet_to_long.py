@@ -50,6 +50,7 @@ import argparse
 import csv
 import re
 import sys
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -239,6 +240,25 @@ def wide_to_long(sheet: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, str
     return long_df.reset_index(drop=True), unresolved
 
 
+def _path_exists(path: Path, attempts: int = 4, delay_s: float = 0.4) -> bool:
+    """``Path.exists()`` tolerant of Box Drive's transient WinError 1006.
+
+    Scanning hundreds of Box-synced files back to back occasionally hits "The
+    volume for a file has been externally altered" on an otherwise perfectly
+    fine file -- a virtual-filesystem hiccup, not a real I/O error. A short
+    retry clears it without masking a genuine missing file (which raises no
+    exception at all; ``.exists()`` just returns False for those).
+    """
+    for attempt in range(attempts):
+        try:
+            return path.exists()
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay_s)
+    return False  # unreachable; keeps type checkers happy
+
+
 def missing_files(long_df: pd.DataFrame) -> list[tuple[str, str]]:
     """Return ``(cell_id, path)`` for every manifest row whose ABF is absent.
 
@@ -252,7 +272,7 @@ def missing_files(long_df: pd.DataFrame) -> list[tuple[str, str]]:
         folder, name = row["abf_folder"], row["abf_file"]
         if not folder:
             missing.append((row["cell_id"], f"<blank abf_folder>\\{name}"))
-        elif not (Path(folder) / name).exists():
+        elif not _path_exists(Path(folder) / name):
             missing.append((row["cell_id"], str(Path(folder) / name)))
     return missing
 

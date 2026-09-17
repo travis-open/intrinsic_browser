@@ -90,6 +90,7 @@ import argparse
 import csv
 import re
 import sys
+import time
 import traceback
 from pathlib import Path
 
@@ -226,6 +227,25 @@ def safe_find_step_epoch(path: Path, fallback: int = 1) -> int:
         return int(find_step_epoch(str(path)))
     except Exception:
         return fallback
+
+
+def path_exists(path: Path, attempts: int = 4, delay_s: float = 0.4) -> bool:
+    """``Path.exists()`` tolerant of Box Drive's transient WinError 1006.
+
+    Scanning hundreds of Box-synced files back to back occasionally hits
+    "The volume for a file has been externally altered" on an otherwise
+    perfectly fine file -- a virtual-filesystem hiccup, not a real I/O error.
+    A short retry clears it without masking a genuine missing file (which
+    raises no exception at all; ``.exists()`` just returns False for those).
+    """
+    for attempt in range(attempts):
+        try:
+            return path.exists()
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(delay_s)
+    return False  # unreachable; keeps type checkers happy
 
 
 def _all_sweeps(name: str, rec) -> list[dict]:
@@ -585,7 +605,7 @@ def resolve_path(row: pd.Series, missing_accum: list[tuple]) -> tuple[Path | Non
         missing_accum.append((cell_id, protocol, "<blank abf_folder>", abf_file))
         return None, "no abf_folder"
     p = Path(abf_folder) / abf_file
-    if not p.exists():
+    if not path_exists(p):
         _warn_missing(cell_id, protocol, abf_folder, abf_file)
         missing_accum.append((cell_id, protocol, abf_folder, abf_file))
         return None, "file not found"
@@ -756,7 +776,7 @@ def validate(blocks, protocols: list[str]) -> int:
             if protocol not in protocols:
                 continue
             folder, name = row["abf_folder"], row["abf_file"]
-            if not folder or not (Path(folder) / name).exists():
+            if not folder or not path_exists(Path(folder) / name):
                 missing.append(f"{prefix}  {protocol}: {folder}\\{name}")
 
     # seq vs. acquisition order, from headers only
@@ -768,7 +788,7 @@ def validate(blocks, protocols: list[str]) -> int:
                 if row["protocol"] not in PROTOCOL_RUNNERS:
                     continue
                 p = Path(row["abf_folder"]) / row["abf_file"] if row["abf_folder"] else None
-                if p is not None and p.exists():
+                if p is not None and path_exists(p):
                     t = peek_recorded_at(p)
                     if t is not None:
                         times.append(t)
