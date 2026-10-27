@@ -21,6 +21,7 @@ DEFAULT_SETTINGS: dict = {
     "lowpass_hz": 2000.0,
     "dvdt_threshold_mv_per_ms": 5.0,
     "peak_window_ms": 20.0,
+    "min_spike_height_mV": 0.0,  # 0 → no height filter
 }
 
 _cache: dict | None = None

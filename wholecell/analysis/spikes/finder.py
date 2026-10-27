@@ -35,6 +35,7 @@ def run_spike_detection(
     epoch_index: int,
     backend: str = "derivative",
     lowpass_hz: float | None = None,
+    min_height_mV: float | None = None,
     **spike_finder_kwargs: Any,
 ) -> dict:
     """Detect spikes in all sweeps of a SweepCollection.
@@ -55,6 +56,11 @@ def run_spike_detection(
         ``"derivative"`` or ``"ipfx"``.
     lowpass_hz : float or None
         Lowpass filter applied to voltage before spike detection.
+    min_height_mV : float or None
+        If given, spikes whose height (peak minus threshold, i.e.
+        ``height_mV``) is below this value are discarded before any
+        per-spike annotation, as though they were never detected. None
+        (default) keeps every detected spike.
     **spike_finder_kwargs
         Passed to the spike finder backend constructor.
 
@@ -73,6 +79,8 @@ def run_spike_detection(
             - ``"epoch_end_s"`` (float) — reference epoch end
             - ``"current_injection_pA"`` (float) — mean current in reference epoch
             - ``"n_spikes"`` (int) — total spikes detected in sweep
+            - ``"n_spikes_rejected_height"`` (int) — spikes discarded by
+              ``min_height_mV`` (0 when the filter is off)
             - ``"spikes"`` (list of dict): one dict per spike with all
               SpikeDetection fields plus:
                 ``epoch_at_threshold`` (int or None),
@@ -101,7 +109,7 @@ def run_spike_detection(
 
     for ref in collection.sweeps:
         sweep_result = _detect_in_sweep(
-            collection, ref, epoch_index, finder, lowpass_hz
+            collection, ref, epoch_index, finder, lowpass_hz, min_height_mV
         )
         per_sweep.append(sweep_result)
 
@@ -110,6 +118,7 @@ def run_spike_detection(
         "backend_params": finder.params,
         "epoch_index": epoch_index,
         "lowpass_hz": lowpass_hz,
+        "min_height_mV": min_height_mV,
         "per_sweep": per_sweep,
     }
 
@@ -120,6 +129,7 @@ def _detect_in_sweep(
     epoch_index: int,
     finder,
     lowpass_hz: float | None,
+    min_height_mV: float | None = None,
 ) -> dict:
     """Run spike detection for one sweep and annotate spikes with epoch info.
 
@@ -131,6 +141,8 @@ def _detect_in_sweep(
         Reference epoch for current amplitude measurement only.
     finder : SpikeFinder
     lowpass_hz : float or None
+    min_height_mV : float or None
+        Discard spikes with peak minus threshold below this value.
 
     Returns
     -------
@@ -177,6 +189,19 @@ def _detect_in_sweep(
         sp.peak_voltage_mV = float(voltage_raw[sp.peak_index])
         sp.threshold_voltage_mV = float(voltage_raw[sp.threshold_index])
         sp.trough_voltage_mV = float(voltage_raw[sp.trough_index])
+
+    # Height filter. Peak minus threshold on the raw trace is exactly the
+    # height_mV that extract_single_spike_features reports below. Done before
+    # building dicts so rejected spikes don't occupy spike_index_in_sweep
+    # slots or truncate the previous spike's slow-AHP window.
+    n_rejected = 0
+    if min_height_mV is not None:
+        kept = [
+            sp for sp in all_spikes
+            if sp.peak_voltage_mV - sp.threshold_voltage_mV >= min_height_mV
+        ]
+        n_rejected = len(all_spikes) - len(kept)
+        all_spikes = kept
 
     spike_dicts = [
         _spike_to_dict(sp, ref, i)
@@ -244,6 +269,7 @@ def _detect_in_sweep(
         "epoch_end_s": epoch_end_s,
         "current_injection_pA": current_pA,
         "n_spikes": len(spike_dicts),
+        "n_spikes_rejected_height": n_rejected,
         "spikes": spike_dicts,
     }
 

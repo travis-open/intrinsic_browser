@@ -418,7 +418,8 @@ def _run_small_steps(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     name, rec = _prepare(cell, path)
     epoch = args.epoch_index if args.epoch_index is not None else safe_find_step_epoch(path)
     cell.find_spikes(name, epoch, dvdt_detection_mVms=args.dvdt,
-                     peak_search_window_ms=args.peak_window, lowpass_hz=args.lowpass)
+                     peak_search_window_ms=args.peak_window, lowpass_hz=args.lowpass,
+                     min_height_mV=args.min_height)
     ctx.spike_data["small_steps"] = cell.results["spikes"][-1]["data"]
     cell.analyze_fi_curve(name, epoch)
     ctx.stats["n_sweeps"] = rec.n_sweeps
@@ -444,7 +445,8 @@ def _run_ramp(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     epoch = safe_find_step_epoch(path)
     cell.find_spikes(name, epoch, dvdt_detection_mVms=args.dvdt,
                      peak_search_window_ms=args.peak_window,
-                     lowpass_hz=args.lowpass)
+                     lowpass_hz=args.lowpass,
+                     min_height_mV=args.min_height)
     ctx.spike_data["ramp"] = cell.results["spikes"][-1]["data"]
     result = run_ramp_analysis(
         cell.collections[name], epoch, cell.results["spikes"][-1],
@@ -867,6 +869,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="dV/dt detection threshold, mV/ms (default: 3.0)")
     parser.add_argument("--peak-window", type=float, default=10.0,
                         help="Peak search window, ms (default: 10.0)")
+    parser.add_argument("--min-height", type=float, default=None,
+                        help="Minimum spike height (peak - threshold), mV "
+                             "(default: no filter)")
     parser.add_argument("--lowpass", type=float, default=None,
                         help="Lowpass cutoff Hz for analyses (default: none, matches GUI)")
     parser.add_argument("--epoch-index", type=int, default=None,
@@ -902,7 +907,8 @@ def main(argv: list[str] | None = None) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Batch intrinsic analysis  |  protocols={protocols}  "
-          f"dvdt={args.dvdt} mV/ms  peak_window={args.peak_window} ms")
+          f"dvdt={args.dvdt} mV/ms  peak_window={args.peak_window} ms  "
+          f"min_height={args.min_height} mV")
     print(f"Output: {out_dir}")
     print(f"Blocks: {len(blocks)} across {len({k[0] for k, _ in blocks})} cell(s)\n")
 

@@ -144,6 +144,7 @@ class TraceViewer:
         self._default_lowpass_hz = lowpass_hz
         self._cfg_dvdt = _cfg.get("dvdt_threshold_mv_per_ms", 20.0)
         self._cfg_peak_window = _cfg.get("peak_window_ms", 20.0)
+        self._cfg_min_height = _cfg.get("min_spike_height_mV", 0.0)
 
         self._cursor = 0
         self._filter_on = False
@@ -336,6 +337,24 @@ class TraceViewer:
         peak_row.addWidget(self._peak_window_spin, stretch=1)
         left_layout.addLayout(peak_row)
 
+        min_height_row = QtWidgets.QHBoxLayout()
+        min_height_lbl = QtWidgets.QLabel("Min height:")
+        min_height_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
+        self._min_height_spin = QtWidgets.QDoubleSpinBox()
+        self._min_height_spin.setRange(0.0, 200.0)
+        self._min_height_spin.setSingleStep(1.0)
+        self._min_height_spin.setDecimals(1)
+        self._min_height_spin.setSpecialValueText("Off")  # 0 → no filter
+        self._min_height_spin.setValue(self._cfg_min_height)
+        self._min_height_spin.setSuffix(" mV")
+        self._min_height_spin.setStyleSheet(
+            "QDoubleSpinBox { background: #1a1a1a; color: #ddd; font-size: 11px; "
+            "border: 1px solid #444; padding: 2px; }"
+        )
+        min_height_row.addWidget(min_height_lbl)
+        min_height_row.addWidget(self._min_height_spin, stretch=1)
+        left_layout.addLayout(min_height_row)
+
         # Persist spinbox values whenever the user changes them
         from wholecell.config import update_setting
         self._dvdt_spin.valueChanged.connect(
@@ -343,6 +362,9 @@ class TraceViewer:
         )
         self._peak_window_spin.valueChanged.connect(
             lambda v: update_setting("peak_window_ms", v)
+        )
+        self._min_height_spin.valueChanged.connect(
+            lambda v: update_setting("min_spike_height_mV", v)
         )
 
         btn_spikes = QtWidgets.QPushButton("Find Spikes  (S = toggle)")
@@ -1014,6 +1036,11 @@ class TraceViewer:
     # Spike detection
     # ------------------------------------------------------------------
 
+    def _min_height_value(self) -> float | None:
+        """Min spike height from the spinbox; None when set to 0 ("Off")."""
+        v = self._min_height_spin.value()
+        return v if v > 0 else None
+
     def _run_spike_detection(self) -> None:
         from pyqtgraph.Qt import QtWidgets
         from wholecell.core.sweep_collection import SweepCollection, SweepRef
@@ -1038,11 +1065,13 @@ class TraceViewer:
         epoch_idx = self._step_epoch_index if self._step_epoch_index is not None else 1
         dvdt_thresh = self._dvdt_spin.value()
         peak_window = self._peak_window_spin.value()
+        min_height = self._min_height_value()
         try:
             result = run_spike_detection(
                 col, epoch_index=epoch_idx,
                 dvdt_detection_mVms=dvdt_thresh,
                 peak_search_window_ms=peak_window,
+                min_height_mV=min_height,
             )
         except Exception as exc:
             self._results_box.setPlainText(f"Spike detection error:\n{exc}")
@@ -1055,6 +1084,7 @@ class TraceViewer:
             "epoch_index": epoch_idx,
             "dvdt_detection_mVms": dvdt_thresh,
             "peak_search_window_ms": peak_window,
+            "min_height_mV": min_height,
             "source_sweeps": [{"filename": r.filename, "sweep_index": r.sweep_index}
                                for r in refs],
         }
@@ -1963,6 +1993,7 @@ class TraceViewer:
             epoch_index=epoch_idx,
             dvdt_detection_mVms=self._dvdt_spin.value(),
             peak_search_window_ms=self._peak_window_spin.value(),
+            min_height_mV=self._min_height_value(),
         )
 
         spiking_keys = {
@@ -2262,6 +2293,7 @@ class TraceViewer:
         # Settings are instrument-like — carry them forward
         saved_dvdt = self._dvdt_spin.value()
         saved_peak_window = self._peak_window_spin.value()
+        saved_min_height = self._min_height_spin.value()
 
         from wholecell.config import get_default_data_dir
         _real_dir = self._cell.output_dir != Path(".")
@@ -2306,6 +2338,7 @@ class TraceViewer:
         # Restore the preserved settings
         self._dvdt_spin.setValue(saved_dvdt)
         self._peak_window_spin.setValue(saved_peak_window)
+        self._min_height_spin.setValue(saved_min_height)
 
         # Load recordings from the new directory
         loaded, errors = self._load_directory(abf_files)

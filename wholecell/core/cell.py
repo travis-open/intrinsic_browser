@@ -446,6 +446,7 @@ class Cell:
         epoch_index: int,
         backend: str = "derivative",
         lowpass_hz: float | None = None,
+        min_height_mV: float | None = None,
         **spike_finder_kwargs: Any,
     ) -> dict:
         """Detect action potentials in all sweeps of the named collection.
@@ -468,6 +469,11 @@ class Cell:
             ``"ipfx"`` (requires ipfx to be installed).
         lowpass_hz : float or None
             Low-pass filter cutoff for spike detection only.
+        min_height_mV : float or None
+            If given, discard spikes whose ``height_mV`` (peak minus
+            threshold) is below this value. Rejected spikes are dropped
+            before annotation, as though never detected; each sweep reports
+            ``n_spikes_rejected_height``. None (default) keeps all spikes.
         **spike_finder_kwargs
             Passed to the spike finder backend.
 
@@ -491,12 +497,14 @@ class Cell:
             "epoch_index": epoch_index,
             "backend": backend,
             "lowpass_hz": lowpass_hz,
+            "min_height_mV": min_height_mV,
             **spike_finder_kwargs,
         }
         result = run_spike_detection(
             sc, epoch_index,
             backend=backend,
             lowpass_hz=lowpass_hz,
+            min_height_mV=min_height_mV,
             **spike_finder_kwargs,
         )
         return self._store_result("spikes", result, params)
