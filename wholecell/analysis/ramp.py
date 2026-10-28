@@ -25,6 +25,7 @@ from wholecell.core.sweep_collection import SweepCollection
 from wholecell.analysis.spikes.features import (
     SPIKE_SHAPE_FIELDS,
     ensure_shape_features,
+    spikes_with_peak_in_epoch,
 )
 
 # Fields carried directly from the spike detection dict (no re-computation).
@@ -65,7 +66,7 @@ def run_ramp_analysis(
         from collection are silently skipped.
     epoch_index : int
         The ramp epoch index (same value used for spike detection / F-I).
-        Only spikes whose threshold falls in this epoch are considered.
+        Only spikes whose peak falls in this epoch are considered.
     spike_result_entry : dict
         Full timestamped entry from ``cell.results["spikes"][-1]``
         (i.e. the dict with "timestamp", "params", "data" keys).
@@ -104,10 +105,9 @@ def run_ramp_analysis(
         # measured at detection time; a no-op for current results.
         spikes = ensure_shape_features(collection, sweep_sd, lowpass_hz)
 
-        epoch_spikes = [
-            sp for sp in spikes
-            if sp.get("epoch_at_threshold") == epoch_index
-        ]
+        epoch_spikes = spikes_with_peak_in_epoch(
+            collection, fname, sw_idx, spikes, epoch_index
+        )
         if not epoch_spikes:
             continue
 

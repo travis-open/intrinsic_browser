@@ -44,9 +44,12 @@ def run_fi_analysis(
 ) -> dict:
     """Build F-I curve from spike detection results.
 
-    Only spikes with ``epoch_at_threshold == epoch_index`` are counted.
-    This correctly handles the new all-spikes detection output where spikes
-    outside the stimulus epoch are annotated but not filtered.
+    Only spikes whose peak time falls within the stimulus epoch are counted.
+    Peak time rather than threshold time (``epoch_at_threshold``) is used
+    because at strong currents the cell can charge straight into its first
+    AP: the step-onset dV/dt jump then anchors detection, and the reported
+    threshold lands a sample before the epoch starts even though the AP
+    itself is evoked by the step.
 
     Parameters
     ----------
@@ -103,9 +106,10 @@ def _build_sweep_row(
 ) -> dict:
     """Build a per-sweep F-I row from spike detection data.
 
-    Filters to spikes in the specified stimulus epoch only.
+    Filters to spikes whose peak falls in the specified stimulus epoch.
     """
     from wholecell.core.sweep_collection import SweepRef
+    from wholecell.analysis.spikes.features import spikes_with_peak_in_epoch
 
     ref = SweepRef(
         filename=sweep_data["filename"],
@@ -118,11 +122,10 @@ def _build_sweep_row(
     epoch_start_s = epoch.start_time_s
     epoch_duration_s = epoch.end_time_s - epoch_start_s
 
-    # Filter to spikes in the stimulus epoch only
-    epoch_spikes = [
-        sp for sp in sweep_data["spikes"]
-        if sp.get("epoch_at_threshold") == epoch_index
-    ]
+    epoch_spikes = spikes_with_peak_in_epoch(
+        collection, ref.filename, ref.sweep_index,
+        sweep_data["spikes"], epoch_index,
+    )
 
     spike_times = [sp["peak_time_s"] for sp in epoch_spikes]
     n_spikes = len(spike_times)

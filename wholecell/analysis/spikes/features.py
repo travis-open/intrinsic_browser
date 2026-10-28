@@ -114,6 +114,28 @@ def spike_table_dataframe(rows: list[dict]) -> pd.DataFrame:
     return df[ordered + extra]
 
 
+def spikes_with_peak_in_epoch(
+    collection: SweepCollection,
+    filename: str,
+    sweep_index: int,
+    spikes: list[dict],
+    epoch_index: int,
+) -> list[dict]:
+    """Return the spikes whose peak time falls within the given epoch.
+
+    Epoch membership is judged by peak time rather than ``epoch_at_threshold``:
+    when a cell charges straight into its first AP, the step-onset dV/dt jump
+    anchors detection and the threshold lands just before the epoch starts,
+    although the AP is evoked by the step. Uses the same half-open
+    ``[start, end)`` window as ``finder._find_epoch_at_time``.
+    """
+    epoch = collection._recordings[filename].get_epoch(sweep_index, epoch_index)
+    return [
+        sp for sp in spikes
+        if epoch.start_time_s <= sp["peak_time_s"] < epoch.end_time_s
+    ]
+
+
 def ensure_shape_features(
     collection: SweepCollection,
     sweep_data: dict,
@@ -200,9 +222,9 @@ def run_feature_extraction(
         computed at detection time (see ``ensure_shape_features``).
     stimulus_epoch_index : int or None
         If provided, cell-level summary features (rheobase, first-AP
-        features, adaptation index) are computed only from spikes in this
-        epoch. Pass the same epoch_index used for spike detection /
-        F-I analysis.
+        features, adaptation index) are computed only from spikes whose peak
+        falls in this epoch (see ``spikes_with_peak_in_epoch``). Pass the
+        same epoch_index used for spike detection / F-I analysis.
 
     Returns
     -------
@@ -217,14 +239,21 @@ def run_feature_extraction(
           ``adaptation_index`` and ``mean_half_width_ms``.
     """
     spike_table: list[dict] = []
+    epoch_spikes: list[dict] | None = (
+        [] if stimulus_epoch_index is not None else None
+    )
 
     for sweep_data in spike_result["data"]["per_sweep"]:
-        spike_table.extend(
-            ensure_shape_features(collection, sweep_data, lowpass_hz)
-        )
+        spikes = ensure_shape_features(collection, sweep_data, lowpass_hz)
+        spike_table.extend(spikes)
+        if epoch_spikes is not None:
+            epoch_spikes.extend(spikes_with_peak_in_epoch(
+                collection, sweep_data["filename"], sweep_data["sweep_index"],
+                spikes, stimulus_epoch_index,
+            ))
 
     cell_level = _compute_cell_level_features(
-        spike_table, stimulus_epoch_index=stimulus_epoch_index
+        spike_table, epoch_spikes=epoch_spikes
     )
 
     return {
@@ -399,13 +428,14 @@ def _time_to_index(time: np.ndarray, target_s: float) -> int:
 
 def _compute_cell_level_features(
     spike_table: list[dict],
-    stimulus_epoch_index: int | None = None,
+    epoch_spikes: list[dict] | None = None,
 ) -> dict:
     """Compute across-cell summary features from the spike table.
 
-    When ``stimulus_epoch_index`` is provided, first-AP features and rheobase
-    are determined from spikes in that epoch only:
-      1. Filter to stimulus epoch spikes.
+    When ``epoch_spikes`` is provided, first-AP features and rheobase are
+    determined from those spikes only:
+      1. Use the stimulus epoch spikes (peak in epoch, already filtered by
+         the caller).
       2. Find the rheobase sweep (minimum sweep_current_injection_pA with ≥1 spike).
       3. Find the first evoked AP (earliest threshold_time_s in that sweep).
       4. Auto-collect all numeric fields from that spike, prefixed with
@@ -419,20 +449,17 @@ def _compute_cell_level_features(
     Parameters
     ----------
     spike_table : list of dict
-    stimulus_epoch_index : int or None
+    epoch_spikes : list of dict or None
+        Subset of ``spike_table`` in the stimulus epoch. None means use every
+        spike.
     """
     if not spike_table:
         return {}
 
     cell: dict = {}
 
-    # Determine the working set for first-spike and adaptation metrics
-    if stimulus_epoch_index is not None:
-        epoch_spikes = [
-            r for r in spike_table
-            if r.get("epoch_at_threshold") == stimulus_epoch_index
-        ]
-    else:
+    # Working set for first-spike and adaptation metrics
+    if epoch_spikes is None:
         epoch_spikes = spike_table
 
     # First evoked AP: first spike at rheobase current

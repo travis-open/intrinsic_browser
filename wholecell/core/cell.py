@@ -518,8 +518,7 @@ class Cell:
         """Build an F-I curve from previously detected spikes.
 
         Requires ``find_spikes`` to have been run on the same collection.
-        Only spikes in ``epoch_index`` are counted (filtered by
-        ``epoch_at_threshold``).
+        Only spikes whose peak falls in ``epoch_index`` are counted.
 
         Parameters
         ----------
@@ -668,8 +667,8 @@ class Cell:
             Low-pass filter applied to voltage before feature extraction.
         stimulus_epoch_index : int or None
             If provided, cell-level summary features (first-AP features,
-            rheobase, adaptation index) are computed only from spikes in
-            this epoch. Should match the epoch_index used in find_spikes /
+            rheobase, adaptation index) are computed only from spikes whose
+            peak falls in this epoch. Should match the epoch_index used in find_spikes /
             analyze_fi_curve.
 
         Returns
