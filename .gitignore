@@ -20,3 +20,9 @@ test_outputs/
 # Regenerate the long manifest with scripts/sheet_to_long.py.
 scripts/cells*.csv
 scripts/recordings*.csv
+
+# Analysis notebooks, generated figures and exported lab data stay local.
+*.ipynb
+*.png
+*.svg
+SK_*.csv
