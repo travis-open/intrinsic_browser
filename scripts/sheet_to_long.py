@@ -18,6 +18,10 @@ What the conversion does
   ``WIDE_COLUMN_MAP`` to a ``(protocol, condition, seq)`` triple. The existing
   ``*_apamin_*`` columns -- which no code has ever read -- become
   ``condition=apamin, seq=1`` rows.
+* A tab listed in ``TAB_PROFILES`` uses its own column map instead, whose
+  conditions are templates over the row. ``cells_buffer_loading`` maps
+  ``*_file`` to ``{internal}_mid`` (seq 0) and ``*_late_file`` to
+  ``{internal}_late`` (seq 1), giving ``EGTA_mid``, ``BAPTA_late`` and so on.
 * Each entry is resolved to a filename by ``build_filename``. Two conventions
   coexist in the workbook, chosen per *row*: a full ``*.abf`` name, or a bare
   file index expanded against that row's ``file_name_header``.
@@ -75,6 +79,24 @@ WIDE_COLUMN_MAP = {
     "hyperpol_apamin_file": ("hyperpol", "apamin", 1),
     "sagIh_apamin_file": ("sagIh", "apamin", 1),
     "SK_VC_apamin_file": ("SK_VC", "apamin", 1),
+}
+
+# Per-tab column maps, for tabs whose conditions are not the control/apamin
+# pair. Same shape as WIDE_COLUMN_MAP, except the condition is a template
+# filled from that row's own columns (``str.format_map``), so the label can
+# come from the data -- e.g. which internal solution the cell was loaded with.
+# ``drug`` is likewise a template for the passthrough column. A tab with no
+# entry here uses WIDE_COLUMN_MAP unchanged.
+TAB_PROFILES = {
+    "cells_buffer_loading": {
+        "columns": {
+            "small_steps_file": ("small_steps", "{internal}_mid", 0),
+            "ramp_file": ("ramp", "{internal}_mid", 0),
+            "small_steps_late_file": ("small_steps", "{internal}_late", 1),
+            "ramp_late_file": ("ramp", "{internal}_late", 1),
+        },
+        "drug": "{internal}",
+    },
 }
 
 # Optional wide column holding the shared filename prefix for a row. Absent
@@ -163,18 +185,44 @@ def build_filename(value: str, header: str) -> str:
     raise ValueError(f"{text!r} is neither an .abf filename nor a file index")
 
 
-def wide_to_long(sheet: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
+class _RowValues(dict):
+    """Row lookup for condition templates: a blank or absent column is an error.
+
+    ``"{internal}_mid"`` on a row with no internal must not quietly become
+    ``"_mid"`` -- that would pool the cell under a label nobody chose.
+    """
+
+    def __missing__(self, key):
+        raise ValueError(f"condition template needs column {key!r}, which is blank")
+
+
+def _fill(template: str, row: pd.Series) -> str:
+    values = _RowValues(
+        {k: str(v).strip() for k, v in row.items() if not _blank(v)}
+    )
+    return template.format_map(values)
+
+
+def wide_to_long(
+    sheet: pd.DataFrame,
+    column_map: dict = WIDE_COLUMN_MAP,
+    drug_template: str | None = None,
+) -> tuple[pd.DataFrame, list[tuple[str, str, str]]]:
     """Expand the wide cell sheet into one row per ABF file.
 
+    ``column_map`` defaults to WIDE_COLUMN_MAP; a TAB_PROFILES entry passes its
+    own, whose condition strings are templates over the row's columns. Without
+    ``drug_template`` the drug comes from CONDITION_DRUG, as before.
+
     Returns the long frame plus a list of ``(cell_id, column, reason)`` for
-    entries that could not be resolved to a filename. Those are skipped rather
-    than fatal: one malformed cell should not cost you the rest of the sheet,
-    and the caller prints them.
+    entries that could not be resolved to a filename or condition. Those are
+    skipped rather than fatal: one malformed cell should not cost you the rest
+    of the sheet, and the caller prints them.
     """
-    known = [c for c in WIDE_COLUMN_MAP if c in sheet.columns]
+    known = [c for c in column_map if c in sheet.columns]
     if not known:
         raise SystemExit(
-            f"Sheet has none of the known protocol columns: {sorted(WIDE_COLUMN_MAP)}"
+            f"Sheet has none of the known protocol columns: {sorted(column_map)}"
         )
 
     rows: list[dict] = []
@@ -205,7 +253,17 @@ def wide_to_long(sheet: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, str
             raw = row.get(column)
             if _blank(raw):
                 continue
-            protocol, condition, seq = WIDE_COLUMN_MAP[column]
+            protocol, condition_template, seq = column_map[column]
+            try:
+                condition = _fill(condition_template, row)
+                drug = (
+                    _fill(drug_template, row)
+                    if drug_template is not None
+                    else CONDITION_DRUG.get(condition, "")
+                )
+            except ValueError as exc:
+                unresolved.append((cell_id, column, str(exc)))
+                continue
             for entry in split_files(raw):
                 try:
                     abf_file = build_filename(entry, header)
@@ -220,7 +278,7 @@ def wide_to_long(sheet: pd.DataFrame) -> tuple[pd.DataFrame, list[tuple[str, str
                         "protocol": protocol,
                         "condition": condition,
                         "seq": seq,
-                        "drug": CONDITION_DRUG.get(condition, ""),
+                        "drug": drug,
                         "concentration": "",
                         "exclude": "",
                         "notes": note,
@@ -345,7 +403,14 @@ def main(argv: list[str] | None = None) -> int:
         args.out = REPO_ROOT / "scripts" / f"{default_stem(args.tab)}.csv"
 
     sheet = load_sheet(args)
-    long_df, unresolved = wide_to_long(sheet)
+    profile = TAB_PROFILES.get(args.tab or "")
+    if profile:
+        print(f"Using the {args.tab!r} tab profile: {sorted(profile['columns'])}")
+        long_df, unresolved = wide_to_long(
+            sheet, profile["columns"], profile.get("drug")
+        )
+    else:
+        long_df, unresolved = wide_to_long(sheet)
 
     if unresolved:
         print(f"\n=== {len(unresolved)} entry(ies) could not be resolved to a filename ===")

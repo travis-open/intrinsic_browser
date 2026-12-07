@@ -205,6 +205,22 @@ python scripts/sheet_to_long.py --sheet scripts/cells_forsberg.csv   # -> script
 Each tab gets its own manifest by default, so converting one never overwrites
 another's. `--out` still takes an explicit path.
 
+#### Tab profiles
+
+A tab whose conditions are not control/apamin gets an entry in
+`TAB_PROFILES` (in `sheet_to_long.py`): its own column map, where the condition
+is a template filled from the row. `cells_buffer_loading` uses
+
+| wide column | protocol | condition | seq |
+|---|---|---|---|
+| `small_steps_file`, `ramp_file` | `small_steps`, `ramp` | `{internal}_mid` | 0 |
+| `small_steps_late_file`, `ramp_late_file` | `small_steps`, `ramp` | `{internal}_late` | 1 |
+
+so a BAPTA cell yields `BAPTA_mid` and `BAPTA_late` blocks, with `drug` set to
+the internal. A row with a blank `internal` is reported as unresolved rather
+than filed under a bare `_mid`. Pair each internal's timepoints with
+`pair_conditions.py --control EGTA_mid --drug EGTA_late`.
+
 #### Two filename conventions
 
 Which one a row uses is decided by whether it carries a `file_name_header`, so
