@@ -36,6 +36,9 @@ import numpy as np
 from wholecell.analysis.spikes.finder import _epoch_mean_current
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
+# Channel-0 units this module analyses (current clamp). See
+# SweepCollection.check_units.
+EXPECTED_UNITS = "mV"
 
 # Windows both start exactly at current offset (no blanking delay), so any
 # offset transient is part of the measurement by design.
@@ -87,6 +90,7 @@ def run_ahp_analysis(
     n_skipped = 0
     n_missing_epoch = 0
 
+    collection.check_units(EXPECTED_UNITS)
     for ref in collection.sweeps:
         row = _build_sweep_row(
             collection, ref, epoch_index, lowpass_hz,
@@ -156,7 +160,9 @@ def _build_sweep_row(
     except (IndexError, RuntimeError):
         return None
 
-    time, voltage, current = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+    time, voltage, current = collection.get_sweep_arrays(
+        ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+    )
 
     # Baseline reads the unfiltered trace via the shared helper -- averaging a
     # whole epoch already removes the noise a filter would.

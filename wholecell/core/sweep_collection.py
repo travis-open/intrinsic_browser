@@ -18,6 +18,7 @@ Key design principles
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Iterator, Optional
 
@@ -168,6 +169,7 @@ class SweepCollection:
         self,
         ref: SweepRef,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (time, voltage, current) arrays for one sweep.
 
@@ -177,18 +179,24 @@ class SweepCollection:
             Must be a member of this collection.
         lowpass_hz : float or None
             If provided, voltage is low-pass filtered before return.
+        expected_units : str or None
+            Units the analysis expects on channel 0; see
+            ``Recording.get_sweep_arrays``. None returns raw data.
 
         Returns
         -------
         time, voltage, current : np.ndarray
         """
         rec = self._get_recording(ref)
-        return rec.get_sweep_arrays(ref.sweep_index, lowpass_hz=lowpass_hz)
+        return rec.get_sweep_arrays(
+            ref.sweep_index, lowpass_hz=lowpass_hz, expected_units=expected_units
+        )
 
     def get_derivative(
         self,
         ref: SweepRef,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return (time, dV/dt) in mV/ms for one sweep.
 
@@ -197,19 +205,23 @@ class SweepCollection:
         ref : SweepRef
         lowpass_hz : float or None
             Lowpass applied to voltage before differentiation.
+        expected_units : str or None
 
         Returns
         -------
         time, dvdt : np.ndarray
         """
         rec = self._get_recording(ref)
-        return rec.get_derivative(ref.sweep_index, lowpass_hz=lowpass_hz)
+        return rec.get_derivative(
+            ref.sweep_index, lowpass_hz=lowpass_hz, expected_units=expected_units
+        )
 
     def get_epoch_arrays(
         self,
         ref: SweepRef,
         epoch_index: int,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (time, voltage, current) sliced to one epoch window.
 
@@ -219,13 +231,54 @@ class SweepCollection:
         epoch_index : int
             Zero-based epoch index within the sweep.
         lowpass_hz : float or None
+        expected_units : str or None
 
         Returns
         -------
         time, voltage, current : np.ndarray
         """
         rec = self._get_recording(ref)
-        return rec.get_epoch_arrays(ref.sweep_index, epoch_index, lowpass_hz=lowpass_hz)
+        return rec.get_epoch_arrays(
+            ref.sweep_index, epoch_index,
+            lowpass_hz=lowpass_hz, expected_units=expected_units,
+        )
+
+    def check_units(self, expected_units: str) -> list[str]:
+        """Check channel-0 units of every file against ``expected_units``.
+
+        Call once at the start of an analysis. Emits one loud
+        ``UnitsRescaledWarning`` per file whose units are a known mislabel;
+        the data accessors then rescale it silently when passed the same
+        ``expected_units``.
+
+        Returns
+        -------
+        list of str
+            Filenames (stems) that will be rescaled.
+
+        Raises
+        ------
+        ValueError
+            If any file's units neither match nor are a known mislabel.
+        """
+        from wholecell.core.recording import UnitsRescaledWarning
+
+        rescaled = []
+        for filename in self.filenames:
+            rec = self._recordings[filename]
+            scale = rec.primary_scale(expected_units)
+            if scale != 1.0:
+                warnings.warn(
+                    f"\n{'!' * 72}\n"
+                    f"UNITS MISLABELLED: '{rec.filename_full}' channel 0 is "
+                    f"labelled '{rec.primary_units}' but this analysis expects "
+                    f"'{expected_units}'.\nDividing channel 0 by {1.0 / scale:g}."
+                    f"\n{'!' * 72}",
+                    UnitsRescaledWarning,
+                    stacklevel=3,
+                )
+                rescaled.append(filename)
+        return rescaled
 
     def get_qc_metrics(self, ref: SweepRef) -> "SweepQCMetrics":
         """Return QC metrics for one sweep.
@@ -248,6 +301,7 @@ class SweepCollection:
     def iter_sweep_arrays(
         self,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> Iterator[tuple[SweepRef, np.ndarray, np.ndarray, np.ndarray]]:
         """Iterate over (ref, time, voltage, current) for all sweeps.
 
@@ -258,7 +312,9 @@ class SweepCollection:
         ...     pass
         """
         for ref in self._sweeps:
-            t, v, i = self.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+            t, v, i = self.get_sweep_arrays(
+                ref, lowpass_hz=lowpass_hz, expected_units=expected_units
+            )
             yield ref, t, v, i
 
     # ------------------------------------------------------------------

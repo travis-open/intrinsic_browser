@@ -20,6 +20,10 @@ import numpy as np
 
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
+# Channel-0 units this module analyses (current clamp). See
+# SweepCollection.check_units.
+EXPECTED_UNITS = "mV"
+
 # Current range (max - min) must exceed this to be considered an injection.
 _INJECTION_THRESHOLD_PA = 5.0
 
@@ -77,6 +81,7 @@ def run_vrest_analysis(
     ap_map: dict | None = None
     ap_error: str | None = None
     spike_detection: dict | None = None
+    collection.check_units(EXPECTED_UNITS)
     if detect_aps and collection.sweeps:
         ap_map, ap_error, spike_detection = _detect_sweep_aps(
             collection, dvdt_detection_mVms, peak_search_window_ms
@@ -134,7 +139,7 @@ def run_vrest_analysis(
 def _sweep_length_s(collection: SweepCollection, ref: SweepRef) -> float:
     """Return the sweep duration in seconds from its time axis."""
     try:
-        t, _, _ = collection.get_sweep_arrays(ref)
+        t, _, _ = collection.get_sweep_arrays(ref, expected_units=EXPECTED_UNITS)
     except Exception:
         return float("nan")
     if len(t) < 2:
@@ -241,7 +246,7 @@ def _has_current_injection(
     Checks the recorded current channel first (range > threshold). If the
     current channel is all NaN, falls back to checking epoch command levels.
     """
-    _, _, current = collection.get_sweep_arrays(ref)
+    _, _, current = collection.get_sweep_arrays(ref, expected_units=EXPECTED_UNITS)
     valid = current[~np.isnan(current)]
     if len(valid) > 0:
         return float(np.max(valid) - np.min(valid)) > _INJECTION_THRESHOLD_PA
@@ -266,14 +271,16 @@ def _initial_voltage(
     epoch table, falls back to averaging the full sweep.
     """
     try:
-        _, v, _ = collection.get_epoch_arrays(ref, 0, lowpass_hz=lowpass_hz)
+        _, v, _ = collection.get_epoch_arrays(
+            ref, 0, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+        )
         valid = v[~np.isnan(v)]
         if len(valid) > 0:
             return float(np.mean(valid))
     except Exception:
         pass
 
-    _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+    _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS)
     valid = v[~np.isnan(v)]
     return float(np.mean(valid)) if len(valid) > 0 else float("nan")
 
@@ -290,13 +297,15 @@ def _baseline_voltage(
     holding period) as the baseline window.
     """
     if not _has_current_injection(collection, ref):
-        _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+        _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS)
         valid = v[~np.isnan(v)]
         return float(np.mean(valid)) if len(valid) > 0 else float("nan")
 
     # Injection present — use epoch 0 as the pre-injection baseline
     try:
-        _, v, _ = collection.get_epoch_arrays(ref, 0, lowpass_hz=lowpass_hz)
+        _, v, _ = collection.get_epoch_arrays(
+            ref, 0, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+        )
         valid = v[~np.isnan(v)]
         if len(valid) > 0:
             return float(np.mean(valid))
@@ -304,6 +313,6 @@ def _baseline_voltage(
         pass
 
     # Fallback: full sweep
-    _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+    _, v, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS)
     valid = v[~np.isnan(v)]
     return float(np.mean(valid)) if len(valid) > 0 else float("nan")

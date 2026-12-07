@@ -19,6 +19,10 @@ import numpy as np
 
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
+# Channel-0 units this module analyses (current clamp). See
+# SweepCollection.check_units.
+EXPECTED_UNITS = "mV"
+
 
 # ---------------------------------------------------------------------------
 # Public entry point (called by Cell.analyze_passive)
@@ -72,6 +76,7 @@ def run_passive_analysis(
         if unknown:
             raise ValueError(f"Unknown measures: {unknown}. Valid: {all_measures}")
 
+    collection.check_units(EXPECTED_UNITS)
     per_sweep = []
     for ref in collection.sweeps:
         row = _analyze_one_sweep(
@@ -113,9 +118,11 @@ def _analyze_one_sweep(
     dict with keys: filename, sweep_index, display_label, and all measures.
     """
     # Retrieve full sweep for baseline and epoch window
-    time, voltage, current = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+    time, voltage, current = collection.get_sweep_arrays(
+        ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+    )
     ep_time, ep_voltage, ep_current = collection.get_epoch_arrays(
-        ref, epoch_index, lowpass_hz=lowpass_hz
+        ref, epoch_index, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
     )
 
     # Baseline: voltage in the epoch immediately before the step
@@ -612,14 +619,17 @@ def _estimate_baseline(
     if step_epoch_index > 0:
         try:
             _, v, _ = collection.get_epoch_arrays(
-                ref, step_epoch_index - 1, lowpass_hz=lowpass_hz
+                ref, step_epoch_index - 1,
+                lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS,
             )
             return float(np.mean(v))
         except (IndexError, RuntimeError):
             pass
 
     # Fallback: first 50 ms of the step epoch itself
-    _, v, _ = collection.get_epoch_arrays(ref, step_epoch_index, lowpass_hz=lowpass_hz)
+    _, v, _ = collection.get_epoch_arrays(
+        ref, step_epoch_index, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+    )
     rec = collection._recordings[ref.filename]
     n_50ms = int(0.05 * rec.sampling_rate_hz)
     return float(np.mean(v[:n_50ms])) if len(v) >= n_50ms else float(np.mean(v))

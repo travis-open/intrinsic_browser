@@ -24,6 +24,20 @@ from typing import Optional
 import numpy as np
 
 
+# Known channel-0 unit mislabels: (expected, found) -> factor that converts the
+# stored values into the expected units. Some current-clamp files in the
+# dataset store membrane voltage labelled 'pA' at 20x scale.
+_UNIT_MISLABEL_SCALE = {("mv", "pa"): 1.0 / 20.0}
+
+
+class UnitsRescaledWarning(UserWarning):
+    """Channel-0 units were mislabelled and the data was rescaled."""
+
+
+# Never deduplicate: one warning per file per analysis call is the point.
+warnings.simplefilter("always", UnitsRescaledWarning)
+
+
 # ---------------------------------------------------------------------------
 # Data containers
 # ---------------------------------------------------------------------------
@@ -200,6 +214,36 @@ class Recording:
         return self._abf.sweepLengthSec
 
     @property
+    def primary_units(self) -> str:
+        """Units string of the primary ADC channel (channel 0), as stored."""
+        return self._abf.adcUnits[0]
+
+    def primary_scale(self, expected_units: str) -> float:
+        """Return the factor converting channel 0 into ``expected_units``.
+
+        1.0 when the stored units match. For a known mislabel (see
+        ``_UNIT_MISLABEL_SCALE``) returns its correction factor. Does not
+        warn; ``SweepCollection.check_units`` warns once per file.
+
+        Raises
+        ------
+        ValueError
+            If the stored units neither match nor are a known mislabel.
+        """
+        found = self.primary_units.strip().lower()
+        expected = expected_units.strip().lower()
+        if found == expected:
+            return 1.0
+        scale = _UNIT_MISLABEL_SCALE.get((expected, found))
+        if scale is None:
+            raise ValueError(
+                f"'{self.filename_full}': channel 0 units are "
+                f"'{self.primary_units}' but this analysis expects "
+                f"'{expected_units}'."
+            )
+        return scale
+
+    @property
     def y_label(self) -> str:
         """Label for primary ADC channel (channel 0), e.g. 'Clamp Current (pA)'."""
         try:
@@ -233,6 +277,7 @@ class Recording:
         self,
         sweep_index: int,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (time, voltage, current) arrays for one sweep.
 
@@ -245,6 +290,10 @@ class Recording:
             this cutoff frequency (Hz) to the voltage trace before returning.
             The current trace is never filtered. Raw data on the Recording is
             unmodified.
+        expected_units : str or None
+            Units the caller expects on channel 0 (e.g. ``"mV"``). If given,
+            channel 0 is rescaled by ``primary_scale(expected_units)``, which
+            raises ``ValueError`` on unknown units. None returns raw data.
 
         Returns
         -------
@@ -265,6 +314,10 @@ class Recording:
 
         time = self._sweep_time(sweep_index)
         voltage = self._channel_data(sweep_index, channel=0).copy()
+        if expected_units is not None:
+            scale = self.primary_scale(expected_units)
+            if scale != 1.0:
+                voltage *= scale
 
         current = self._get_current_array(sweep_index)
 
@@ -278,6 +331,7 @@ class Recording:
         self,
         sweep_index: int,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Return (time, dV/dt) for one sweep in units of mV/ms.
 
@@ -287,6 +341,8 @@ class Recording:
             Zero-based sweep index.
         lowpass_hz : float or None
             Lowpass cutoff applied to voltage before differentiation.
+        expected_units : str or None
+            Passed through to get_sweep_arrays.
 
         Returns
         -------
@@ -296,8 +352,10 @@ class Recording:
         dvdt : np.ndarray
             dV/dt in mV/ms.
         """
-        time, voltage, _ = self.get_sweep_arrays(sweep_index, lowpass_hz=lowpass_hz)
-        dvdt = np.gradient(voltage, time) / 1000.0  # convert to mV/ms
+        time, voltage, _ = self.get_sweep_arrays(
+            sweep_index, lowpass_hz=lowpass_hz, expected_units=expected_units
+        )
+        dvdt =np.gradient(voltage, time) / 1000.0  # convert to mV/ms
         return time, dvdt
 
     # ------------------------------------------------------------------
@@ -380,6 +438,7 @@ class Recording:
         sweep_index: int,
         epoch_index: int,
         lowpass_hz: Optional[float] = None,
+        expected_units: Optional[str] = None,
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Return (time, voltage, current) sliced to one epoch window.
 
@@ -389,6 +448,8 @@ class Recording:
         epoch_index : int
         lowpass_hz : float or None
             Passed through to get_sweep_arrays.
+        expected_units : str or None
+            Passed through to get_sweep_arrays.
 
         Returns
         -------
@@ -396,8 +457,10 @@ class Recording:
             Slices of the full sweep arrays corresponding to the epoch window.
         """
         epoch = self.get_epoch(sweep_index, epoch_index)
-        time, voltage, current = self.get_sweep_arrays(sweep_index, lowpass_hz=lowpass_hz)
-        sl = slice(epoch.start_sample, epoch.end_sample)
+        time, voltage, current = self.get_sweep_arrays(
+            sweep_index, lowpass_hz=lowpass_hz, expected_units=expected_units
+        )
+        sl =slice(epoch.start_sample, epoch.end_sample)
         return time[sl], voltage[sl], current[sl]
 
     # ------------------------------------------------------------------
@@ -419,6 +482,7 @@ class Recording:
             "sweep_duration_s": self.sweep_duration_s,
             "recorded_at": recorded_at.isoformat() if recorded_at else None,
             "protocol_name": self.protocol_name,
+            "primary_units": self.primary_units,
         }
 
     # ------------------------------------------------------------------

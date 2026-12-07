@@ -28,6 +28,10 @@ import pandas as pd
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
 
+# Channel-0 units this module analyses (current clamp). See
+# SweepCollection.check_units.
+EXPECTED_UNITS = "mV"
+
 # Shape features measured for every detected spike. Single source of truth for
 # these column names — finder.py, ramp.py and the export helpers all read it.
 SPIKE_SHAPE_FIELDS = (
@@ -173,7 +177,9 @@ def ensure_shape_features(
         display_label=sweep_data.get("display_label", ""),
     )
     try:
-        time, voltage, _ = collection.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+        time, voltage, _ = collection.get_sweep_arrays(
+            ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
+        )
     except Exception:
         return spikes
 

@@ -1227,14 +1227,14 @@ def _compute_sweep_baseline(rec, sweep_index: int, step_epoch_index: int) -> flo
     if step_epoch_index > 0:
         try:
             ep = rec.get_epoch(sweep_index, step_epoch_index - 1)
-            _, v, _ = rec.get_sweep_arrays(sweep_index)
+            _, v, _ = rec.get_sweep_arrays(sweep_index, expected_units="mV")
             seg = v[ep.start_sample:ep.end_sample]
             return float(np.mean(seg)) if len(seg) > 0 else float("nan")
         except (IndexError, RuntimeError):
             pass
     try:
         ep = rec.get_epoch(sweep_index, step_epoch_index)
-        _, v, _ = rec.get_sweep_arrays(sweep_index)
+        _, v, _ = rec.get_sweep_arrays(sweep_index, expected_units="mV")
         n_50ms = int(0.05 * rec.sampling_rate_hz)
         seg = v[ep.start_sample:ep.start_sample + n_50ms]
         return float(np.mean(seg)) if len(seg) > 0 else float("nan")

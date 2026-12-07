@@ -107,6 +107,7 @@ from wholecell.analysis.vrest import run_vrest_analysis
 from wholecell.analysis.ramp import run_ramp_analysis
 from wholecell.analysis.spikes.features import spike_table_dataframe
 from wholecell.analysis.passive import (
+    EXPECTED_UNITS as PASSIVE_EXPECTED_UNITS,
     estimate_input_resistance,
     fit_time_constant,
     estimate_sag,
@@ -349,10 +350,13 @@ def run_average_subthreshold(cell: Cell, name: str, epoch_index: int,
 
     step_current_pA = float(levels[0])
 
+    col.check_units(PASSIVE_EXPECTED_UNITS)
     arrays: list[np.ndarray] = []
     t_ref: np.ndarray | None = None
     for ref in refs:
-        t, v, _ = col.get_sweep_arrays(ref, lowpass_hz=lowpass_hz)
+        t, v, _ = col.get_sweep_arrays(
+            ref, lowpass_hz=lowpass_hz, expected_units=PASSIVE_EXPECTED_UNITS
+        )
         arrays.append(v)
         if t_ref is None:
             t_ref = t

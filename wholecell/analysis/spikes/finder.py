@@ -23,6 +23,10 @@ from wholecell.analysis.spikes.base import build_spike_finder, SpikeDetection
 from wholecell.analysis.spikes.features import extract_single_spike_features
 from wholecell.filters.lowpass import apply_lowpass
 
+# Channel-0 units this module analyses (current clamp). See
+# SweepCollection.check_units.
+EXPECTED_UNITS = "mV"
+
 _DETECTION_LOWPASS_HZ = 2000.0
 # Window (±samples) to search in raw voltage when refining the peak index.
 # The lowpass filter rounds the sharp AP peak, shifting filtered argmax by
@@ -102,7 +106,11 @@ def run_spike_detection(
     ------
     RuntimeError
         If epoch parsing fails for any sweep. Fails loudly.
+    ValueError
+        If any file's channel-0 units are neither mV nor a known mislabel
+        (see ``SweepCollection.check_units``).
     """
+    collection.check_units(EXPECTED_UNITS)
     finder = build_spike_finder(backend, **spike_finder_kwargs)
 
     per_sweep = []
@@ -149,7 +157,9 @@ def _detect_in_sweep(
     dict
         Per-sweep result dict (see run_spike_detection docstring).
     """
-    time, voltage_raw, current = collection.get_sweep_arrays(ref)
+    time, voltage_raw, current = collection.get_sweep_arrays(
+        ref, expected_units=EXPECTED_UNITS
+    )
 
     rec = collection._recordings[ref.filename]
 
