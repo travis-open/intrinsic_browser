@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from wholecell.analysis.spikes.finder import _epoch_mean_current
+from wholecell.analysis._current import step_delta_current
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
 # Channel-0 units this module analyses (current clamp). See
@@ -168,15 +168,9 @@ def _build_sweep_row(
     # whole epoch already removes the noise a filter would.
     baseline_mV = _compute_sweep_baseline(rec, ref.sweep_index, epoch_index)
 
-    if np.all(np.isnan(current)):
-        try:
-            current = rec.get_command_waveform(ref.sweep_index)
-        except Exception:
-            pass
-
-    step_pA = _epoch_mean_current(current, epoch.start_sample, epoch.end_sample)
-    hold_pA = _holding_current(rec, current, ref.sweep_index, epoch_index)
-    delta_pA = step_pA - hold_pA
+    step_pA, hold_pA, delta_pA = step_delta_current(
+        rec, current, ref.sweep_index, epoch_index
+    )
 
     row = {
         "filename": ref.filename,
@@ -246,26 +240,6 @@ def _window_minimum(
 # ---------------------------------------------------------------------------
 # Current helpers
 # ---------------------------------------------------------------------------
-
-def _holding_current(
-    rec,
-    current: np.ndarray,
-    sweep_index: int,
-    step_epoch_index: int,
-) -> float:
-    """Mean current over the epoch before the step (the holding level).
-
-    Falls back to 0.0 when there is no preceding epoch, which makes
-    ``step_current_delta_pA`` equal the absolute step level.
-    """
-    if step_epoch_index <= 0:
-        return 0.0
-    try:
-        ep = rec.get_epoch(sweep_index, step_epoch_index - 1)
-    except (IndexError, RuntimeError):
-        return 0.0
-    return _epoch_mean_current(current, ep.start_sample, ep.end_sample)
-
 
 def _is_depolarizing(delta_pA: float, min_step_current_pA: float) -> bool:
     """True when the step is a depolarization worth measuring an AHP after."""

@@ -19,6 +19,7 @@ from typing import Any
 import numpy as np
 
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
+from wholecell.analysis._current import epoch_mean_current
 from wholecell.analysis.spikes.base import build_spike_finder, SpikeDetection
 from wholecell.analysis.spikes.features import extract_single_spike_features
 from wholecell.filters.lowpass import apply_lowpass
@@ -177,13 +178,7 @@ def _detect_in_sweep(
     epoch_start_s = epoch.start_time_s
     epoch_end_s = epoch.end_time_s
 
-    if np.all(np.isnan(current)):
-        try:
-            current = rec.get_command_waveform(ref.sweep_index)
-        except Exception:
-            pass
-
-    current_pA = _epoch_mean_current(current, epoch.start_sample, epoch.end_sample)
+    current_pA = epoch_mean_current(current, epoch.start_sample, epoch.end_sample)
 
     all_spikes = finder.detect(time, voltage_det, current)
 
@@ -313,12 +308,5 @@ def _find_epoch_at_time(epochs: list, time_s: float):
     return None
 
 
-def _epoch_mean_current(
-    current: np.ndarray,
-    start_sample: int,
-    end_sample: int,
-) -> float:
-    """Return mean current over the epoch window, ignoring NaN."""
-    segment = current[start_sample:end_sample]
-    valid = segment[~np.isnan(segment)]
-    return float(np.mean(valid)) if len(valid) > 0 else float("nan")
+# Kept under its old name for existing importers.
+_epoch_mean_current = epoch_mean_current

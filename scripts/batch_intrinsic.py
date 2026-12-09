@@ -92,6 +92,7 @@ import re
 import sys
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -102,6 +103,8 @@ import numpy as np
 import pandas as pd
 
 from wholecell.core.cell import Cell
+from wholecell.core.recording import CurrentSourceWarning, parse_current_source
+from wholecell.analysis._current import mean_step_delta_current
 from wholecell.io.abf_reader import find_step_epoch
 from wholecell.analysis.vrest import run_vrest_analysis
 from wholecell.analysis.ramp import run_ramp_analysis
@@ -348,7 +351,9 @@ def run_average_subthreshold(cell: Cell, name: str, epoch_index: int,
     if problems:
         raise ValueError("; ".join(problems))
 
-    step_current_pA = float(levels[0])
+    # ΔI (step minus holding) from each file's active current source; the
+    # level check above guarantees the protocol step is the same.
+    step_current_pA = mean_step_delta_current(col._recordings, refs, epoch_index)
 
     col.check_units(PASSIVE_EXPECTED_UNITS)
     arrays: list[np.ndarray] = []
@@ -408,9 +413,25 @@ class BlockContext:
         self.errors: dict[str, str] = {}        # sub-analysis failures (e.g. ahp)
 
 
-def _prepare(cell: Cell, path: Path):
-    """Load an ABF and give it an all-sweeps collection. Returns (name, rec)."""
-    rec = cell.add_recording(path)
+def _prepare(cell: Cell, path: Path, ctx: BlockContext):
+    """Load an ABF and give it an all-sweeps collection. Returns (name, rec).
+
+    Current comes from ``--current-source``. A file lacking the requested
+    channel falls back to the protocol waveform; that is noted in the block's
+    protocol_status so it shows up in the run summary.
+    """
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", CurrentSourceWarning)
+        rec = cell.add_recording(path, current_source=ctx.args.current_source)
+    for w in caught:
+        if issubclass(w.category, CurrentSourceWarning):
+            print(f"    warning: {w.message}", file=sys.stderr)
+            prev = ctx.errors.get("current_source")
+            ctx.errors["current_source"] = (
+                f"{prev}; {w.message}" if prev else str(w.message)
+            )
+        else:
+            warnings.warn_explicit(w.message, w.category, w.filename, w.lineno)
     name = rec.filename
     cell.create_sweep_collection(name, _all_sweeps(name, rec))
     return name, rec
@@ -419,7 +440,7 @@ def _prepare(cell: Cell, path: Path):
 def _run_small_steps(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     """Find Spikes + F-I Curve + Analyze AHP on a current-step family."""
     args = ctx.args
-    name, rec = _prepare(cell, path)
+    name, rec = _prepare(cell, path, ctx)
     epoch = args.epoch_index if args.epoch_index is not None else safe_find_step_epoch(path)
     cell.find_spikes(name, epoch, dvdt_detection_mVms=args.dvdt,
                      peak_search_window_ms=args.peak_window, lowpass_hz=args.lowpass,
@@ -445,7 +466,7 @@ def _run_small_steps(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
 def _run_ramp(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     """Find Spikes (same params) + Analyze Ramp APs."""
     args = ctx.args
-    name, _ = _prepare(cell, path)
+    name, _ = _prepare(cell, path, ctx)
     epoch = safe_find_step_epoch(path)
     cell.find_spikes(name, epoch, dvdt_detection_mVms=args.dvdt,
                      peak_search_window_ms=args.peak_window,
@@ -465,7 +486,7 @@ def _run_ramp(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
 
 def _run_sag_ih(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     """Analyze Each Sweep (Passive) -> stores "passive_range"."""
-    name, _ = _prepare(cell, path)
+    name, _ = _prepare(cell, path, ctx)
     epoch = safe_find_step_epoch(path)
     cell.analyze_passive(name, epoch)
     return ["sagIh"]
@@ -473,7 +494,7 @@ def _run_sag_ih(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
 
 def _run_hyperpol(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     """Average & Analyze Subthreshold -> stores "passive_repeated_step"."""
-    name, _ = _prepare(cell, path)
+    name, _ = _prepare(cell, path, ctx)
     epoch = safe_find_step_epoch(path)
     result = run_average_subthreshold(cell, name, epoch, lowpass_hz=ctx.args.lowpass)
     cell._store_result("passive_repeated_step", result, {
@@ -487,7 +508,7 @@ def _run_hyperpol(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
 def _run_free_run(cell: Cell, path: Path, ctx: BlockContext) -> list[str]:
     """Measure V_rest on a free-running (no command) file."""
     args = ctx.args
-    name, _ = _prepare(cell, path)
+    name, _ = _prepare(cell, path, ctx)
     result = run_vrest_analysis(
         cell.collections[name], lowpass_hz=args.lowpass,
         dvdt_detection_mVms=args.dvdt,
@@ -882,6 +903,11 @@ def main(argv: list[str] | None = None) -> int:
                         help="Force the small_steps step epoch (default: find_step_epoch)")
     parser.add_argument("--output-dir", type=Path, default=REPO_ROOT / "test_outputs",
                         help="Where to write outputs (default: <repo>/test_outputs)")
+    parser.add_argument("--current-source", type=parse_current_source, default="command",
+                        metavar="{command,N}",
+                        help="Injected current from the protocol waveform ('command', "
+                             "default) or recorded ADC channel N (e.g. 1). Files "
+                             "without channel N fall back to the protocol waveform.")
     args = parser.parse_args(argv)
 
     protocols = [p.strip() for p in args.protocols.split(",") if p.strip()]
@@ -912,7 +938,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Batch intrinsic analysis  |  protocols={protocols}  "
           f"dvdt={args.dvdt} mV/ms  peak_window={args.peak_window} ms  "
-          f"min_height={args.min_height} mV")
+          f"min_height={args.min_height} mV  current_source={args.current_source}")
     print(f"Output: {out_dir}")
     print(f"Blocks: {len(blocks)} across {len({k[0] for k, _ in blocks})} cell(s)\n")
 

@@ -243,8 +243,8 @@ def _has_current_injection(
 ) -> bool:
     """Return True if the sweep contains meaningful current injection.
 
-    Checks the recorded current channel first (range > threshold). If the
-    current channel is all NaN, falls back to checking epoch command levels.
+    Checks the range of the active current trace (protocol waveform by
+    default). If that trace is all NaN, falls back to epoch command levels.
     """
     _, _, current = collection.get_sweep_arrays(ref, expected_units=EXPECTED_UNITS)
     valid = current[~np.isnan(current)]

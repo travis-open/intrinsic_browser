@@ -17,6 +17,7 @@ from typing import Optional
 
 import numpy as np
 
+from wholecell.analysis._current import step_delta_current
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
 # Channel-0 units this module analyses (current clamp). See
@@ -121,7 +122,7 @@ def _analyze_one_sweep(
     time, voltage, current = collection.get_sweep_arrays(
         ref, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
     )
-    ep_time, ep_voltage, ep_current = collection.get_epoch_arrays(
+    ep_time, ep_voltage, _ = collection.get_epoch_arrays(
         ref, epoch_index, lowpass_hz=lowpass_hz, expected_units=EXPECTED_UNITS
     )
 
@@ -131,12 +132,13 @@ def _analyze_one_sweep(
         collection, ref, epoch_index, lowpass_hz
     )
 
-    # Use recorded current channel; fall back to epoch command level if absent
-    step_current_pA = _mean_current(ep_current)
-    if np.isnan(step_current_pA):
-        rec = collection._recordings[ref.filename]
-        epoch = rec.get_epoch(ref.sweep_index, epoch_index)
-        step_current_pA = epoch.level  # pA command from protocol
+    # Rin uses the current the step *adds* (step minus pre-step holding), so a
+    # bias current doesn't skew it. Current comes from the recording's active
+    # source (protocol waveform by default).
+    rec = collection._recordings[ref.filename]
+    _, holding_pA, step_current_pA = step_delta_current(
+        rec, current, ref.sweep_index, epoch_index
+    )
 
     row: dict = {
         "filename": ref.filename,
@@ -144,6 +146,7 @@ def _analyze_one_sweep(
         "display_label": ref.display_label,
         "epoch_index": epoch_index,
         "current_injection_pA": step_current_pA,
+        "holding_current_pA": holding_pA,
         "baseline_voltage_mV": baseline_voltage,
     }
 
@@ -633,9 +636,3 @@ def _estimate_baseline(
     rec = collection._recordings[ref.filename]
     n_50ms = int(0.05 * rec.sampling_rate_hz)
     return float(np.mean(v[:n_50ms])) if len(v) >= n_50ms else float(np.mean(v))
-
-
-def _mean_current(current_array: np.ndarray) -> float:
-    """Return mean of a current array, ignoring NaN."""
-    valid = current_array[~np.isnan(current_array)]
-    return float(np.mean(valid)) if len(valid) > 0 else float("nan")

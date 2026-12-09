@@ -46,7 +46,7 @@ from typing import Any, Optional
 import numpy as np
 import pandas as pd
 
-from wholecell.core.recording import Recording
+from wholecell.core.recording import COMMAND_SOURCE, Recording
 from wholecell.core.sweep_collection import SweepCollection, SweepRef
 
 
@@ -137,13 +137,21 @@ class Cell:
     # Recording management
     # ------------------------------------------------------------------
 
-    def add_recording(self, filepath: str | Path) -> Recording:
+    def add_recording(
+        self,
+        filepath: str | Path,
+        current_source: str | int = COMMAND_SOURCE,
+    ) -> Recording:
         """Load an ABF file and register it with this Cell.
 
         Parameters
         ----------
         filepath : str or Path
             Path to the .abf file.
+        current_source : "command" or int
+            Where injected current is read from: the protocol waveform
+            (default) or a recorded ADC channel index. A channel the file
+            lacks falls back to the protocol waveform with a warning.
 
         Returns
         -------
@@ -165,8 +173,28 @@ class Cell:
         >>> print(rec)
         Recording('cell_01_steps', 12 sweeps, 20000 Hz)
         """
-        rec = Recording(filepath)
+        rec = Recording(filepath, current_source=current_source)
         return self.register_recording(rec)
+
+    def set_current_source(self, filename: str, source: str | int) -> str | int:
+        """Set where one recording's injected current is read from.
+
+        Results already computed are not re-run; they keep the source they
+        were computed with. Returns the source actually applied (a missing
+        channel falls back to the protocol waveform with a warning).
+        """
+        rec = self.recordings[filename]
+        previous = rec.current_source
+        applied = rec.set_current_source(source)
+        if applied != previous:
+            self._log("set_current_source", {
+                "filename": filename, "from": previous, "to": applied,
+            })
+        return applied
+
+    def current_sources(self) -> dict[str, str | int]:
+        """Active current source per loaded recording."""
+        return {name: rec.current_source for name, rec in self.recordings.items()}
 
     def register_recording(self, rec: Recording) -> Recording:
         """Register an already-constructed Recording with this Cell.
@@ -773,6 +801,7 @@ class Cell:
                 "filename": ref.filename,
                 "sweep_index": ref.sweep_index,
                 "display_label": ref.display_label,
+                "current_source": rec.current_source,
                 "step_current_pA": _compute_sweep_step_current(
                     rec, ref.sweep_index, step_epoch_index
                 ),
@@ -877,6 +906,8 @@ class Cell:
             metadata["seq"] = known.index(condition) if condition in known else 0
         if metadata:
             summary["metadata"] = metadata
+        # Provenance: where each file's injected current was read from.
+        summary["current_sources"] = self.current_sources()
 
         # Passive section — two independent workflows
         data = self._latest_data("passive_repeated_step", condition)
@@ -1068,7 +1099,11 @@ class Cell:
         )
 
         for name, rec_dict in session["recordings"].items():
-            cell.add_recording(rec_dict["filepath"])
+            # Sessions saved before current sources existed get the default.
+            cell.add_recording(
+                rec_dict["filepath"],
+                current_source=rec_dict.get("current_source", COMMAND_SOURCE),
+            )
 
         for name, sc_dict in session["collections"].items():
             cell.collections[name] = SweepCollection.from_dict(
@@ -1095,6 +1130,9 @@ class Cell:
         entry = {
             "timestamp": _timestamp(),
             "params": params,
+            # Frozen at compute time: changing a source later doesn't relabel
+            # results that were computed with the old one.
+            "current_sources": self.current_sources(),
             "data": result_data,
         }
         if result_type not in self.results:
@@ -1243,9 +1281,9 @@ def _compute_sweep_baseline(rec, sweep_index: int, step_epoch_index: int) -> flo
 
 
 def _compute_sweep_step_current(rec, sweep_index: int, step_epoch_index: int) -> float:
-    """Return mean command current during the step epoch (from sweepC)."""
+    """Return mean injected current during the step epoch (active source)."""
     try:
-        cmd = rec.get_command_waveform(sweep_index)
+        cmd = rec.get_current_trace(sweep_index)
         ep = rec.get_epoch(sweep_index, step_epoch_index)
         window = cmd[ep.start_sample:ep.end_sample]
         return float(np.mean(window)) if len(window) > 0 else float("nan")

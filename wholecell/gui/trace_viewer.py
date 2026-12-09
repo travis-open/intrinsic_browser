@@ -45,6 +45,8 @@ from pathlib import Path
 
 import numpy as np
 
+from wholecell.core.recording import parse_current_source
+
 
 # Above this sweep count, the file/sweep tree lists a single summary row instead
 # of one checkable item per sweep. Enumerating tens of thousands of QTreeWidget
@@ -129,12 +131,15 @@ class TraceViewer:
         cell,
         step_epoch_index: int | None = None,
         lowpass_hz: float | None = None,
+        current_source=None,
     ) -> None:
         import pyqtgraph as pg
         from pyqtgraph.Qt import QtCore, QtWidgets
         from wholecell.config import load_settings
 
         self._cell = cell
+        # Source for files loaded later via the File menu (from --current-source).
+        self._default_current_source = current_source or "command"
         self._current_collection = None
         self._step_epoch_index = step_epoch_index
 
@@ -592,6 +597,11 @@ class TraceViewer:
         act_open = file_menu.addAction("Open Directory…")
         act_open.triggered.connect(self._on_open_directory)
         file_menu.addSeparator()
+        # Rarely changed, so it lives here rather than in the main panel.
+        # Rebuilt on every open: the choices depend on the selected file.
+        self._current_source_menu = file_menu.addMenu("Use current values from")
+        self._current_source_menu.aboutToShow.connect(self._populate_current_source_menu)
+        file_menu.addSeparator()
         act_save = file_menu.addAction("Save Session")
         act_save.triggered.connect(self._on_save_session)
         act_save.setShortcut("Ctrl+S")
@@ -606,6 +616,114 @@ class TraceViewer:
         act_cell.triggered.connect(self._on_export_cell_summary)
 
     # ------------------------------------------------------------------
+    # Current source (File ▸ Use current values from)
+    # ------------------------------------------------------------------
+
+    def _current_source_target(self) -> str | None:
+        """File the current-source menu acts on.
+
+        The file of the sweep under the cursor, else the file selected in the
+        file tree, else the only loaded file.
+        """
+        from pyqtgraph.Qt import QtCore
+
+        if self._current_collection is not None and self._current_collection.n_sweeps:
+            try:
+                return self._ref_at(self._cursor).filename
+            except IndexError:
+                pass
+        item = self._file_tree.currentItem()
+        while item is not None and item.parent() is not None:
+            item = item.parent()
+        if item is not None:
+            fname = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
+            if fname in self._cell.recordings:
+                return fname
+        if len(self._cell.recordings) == 1:
+            return next(iter(self._cell.recordings))
+        return None
+
+    def _populate_current_source_menu(self) -> None:
+        from pyqtgraph.Qt import QtGui
+
+        menu = self._current_source_menu
+        menu.clear()
+        fname = self._current_source_target()
+        if fname is None:
+            menu.addAction("(no file selected)").setEnabled(False)
+            return
+        rec = self._cell.recordings[fname]
+
+        header = menu.addAction(f"File: {fname}")
+        header.setEnabled(False)
+        menu.addSeparator()
+
+        group = QtGui.QActionGroup(menu)
+        group.setExclusive(True)
+        for key, label in rec.available_current_sources():
+            if key == "command":
+                label += "  (default)"
+            act = menu.addAction(label)
+            act.setCheckable(True)
+            act.setChecked(key == rec.current_source)
+            act.setActionGroup(group)
+            act.triggered.connect(
+                lambda _=False, f=fname, k=key: self._set_current_source([f], k)
+            )
+
+        menu.addSeparator()
+        label = dict(rec.available_current_sources())[rec.current_source]
+        act_all = menu.addAction(f"Apply “{label}” to all files in cell")
+        act_all.setEnabled(len(self._cell.recordings) > 1)
+        act_all.triggered.connect(
+            lambda _=False, k=rec.current_source:
+                self._set_current_source(list(self._cell.recordings), k)
+        )
+
+    def _set_current_source(self, filenames: list[str], source) -> None:
+        """Apply a current source to files, then redraw and tell the user."""
+        import warnings as _warnings
+        from wholecell.core.recording import CurrentSourceWarning
+
+        changed, fell_back = [], []
+        for fname in filenames:
+            rec = self._cell.recordings[fname]
+            before = rec.current_source
+            with _warnings.catch_warnings():
+                _warnings.simplefilter("ignore", CurrentSourceWarning)
+                applied = self._cell.set_current_source(fname, source)
+            if applied != source:
+                fell_back.append(fname)
+            if applied != before:
+                changed.append(fname)
+
+        self._build_file_tree()
+        self._update_axis_labels()
+        self._full_update()
+
+        if not changed and not fell_back:
+            return
+        lines = []
+        if changed:
+            lines.append(f"Current source changed for {len(changed)} file(s):")
+            lines += [
+                f"  {f}: {self._cell.recordings[f].current_source_label}"
+                for f in changed
+            ]
+        if fell_back:
+            lines.append(
+                f"\nNo channel {source} in {len(fell_back)} file(s); "
+                "they use the protocol waveform:"
+            )
+            lines += [f"  {f}" for f in fell_back]
+        if changed and any(self._cell.results.values()):
+            lines.append(
+                "\nResults already computed used the previous source. "
+                "Re-run the analyses to use the new one."
+            )
+        self._results_box.setPlainText("\n".join(lines))
+
+    # ------------------------------------------------------------------
     # File tree management
     # ------------------------------------------------------------------
 
@@ -617,7 +735,11 @@ class TraceViewer:
         self._file_tree.clear()
 
         for fname, rec in self._cell.recordings.items():
-            file_item = QtWidgets.QTreeWidgetItem([fname])
+            text = fname
+            if rec.current_source != "command":
+                # Make a non-default current source visible at a glance.
+                text += f"  [I: Ch{rec.current_source}]"
+            file_item = QtWidgets.QTreeWidgetItem([text])
             file_item.setFlags(
                 file_item.flags()
                 | QtCore.Qt.ItemFlag.ItemIsUserCheckable
@@ -1652,7 +1774,13 @@ class TraceViewer:
             )
             return
 
-        step_current_pA = step_levels[0]
+        # ΔI (step minus holding) from each file's active current source; the
+        # level check above guarantees the protocol step is the same.
+        from wholecell.analysis._current import mean_step_delta_current
+        epoch_idx = self._step_epoch_index if self._step_epoch_index is not None else 1
+        step_current_pA = mean_step_delta_current(
+            self._cell.recordings, [self._ref_at(p) for p in checked], epoch_idx
+        )
 
         # Average voltage traces
         lowpass = self._default_lowpass_hz if self._filter_on else None
@@ -1942,15 +2070,13 @@ class TraceViewer:
     # ------------------------------------------------------------------
 
     def _get_current_trace(self, pos: int) -> tuple[np.ndarray, np.ndarray]:
+        """Current trace from the file's active source (File ▸ Use current values from)."""
         ref = self._ref_at(pos)
         rec = self._cell.recordings[ref.filename]
         t, _, i = rec.get_sweep_arrays(ref.sweep_index)
         if not np.all(np.isnan(i)):
             return t, i
-        try:
-            return t, rec.get_command_waveform(ref.sweep_index)
-        except Exception:
-            pass
+        # Last resort if the source produced nothing: step levels from epochs.
         i_synth = np.zeros(len(t))
         try:
             for ep in rec.get_epochs(ref.sweep_index):
@@ -2169,9 +2295,10 @@ class TraceViewer:
             label = QtCore.Signal(str)      # status text
             finished = QtCore.Signal()
 
-            def __init__(self, files, existing):
+            def __init__(self, files, existing, current_source):
                 super().__init__()
                 self._files = files
+                self._current_source = current_source
                 self._existing = set(existing)
                 self._cancelled = False
                 # (stem, Recording|None, error|None) — written on worker thread,
@@ -2182,7 +2309,8 @@ class TraceViewer:
                 self._cancelled = True
 
             def run(self):
-                from wholecell.core.recording import Recording
+                import warnings
+                from wholecell.core.recording import CurrentSourceWarning, Recording
                 total = len(self._files)
                 for idx, path in enumerate(self._files):
                     if self._cancelled:
@@ -2191,7 +2319,12 @@ class TraceViewer:
                     self.label.emit(f"Loading {stem}  ({idx + 1}/{total})…")
                     if stem not in self._existing:
                         try:
-                            self.results.append((stem, Recording(path), None))
+                            with warnings.catch_warnings():
+                                # A file without the channel falls back to the
+                                # protocol waveform; the tree shows which.
+                                warnings.simplefilter("ignore", CurrentSourceWarning)
+                                rec = Recording(path, current_source=self._current_source)
+                            self.results.append((stem, rec, None))
                         except Exception as exc:
                             self.results.append((stem, None, str(exc)))
                     self.progress.emit(idx + 1)
@@ -2208,7 +2341,9 @@ class TraceViewer:
         dlg.setAutoReset(False)
 
         thread = QtCore.QThread()
-        worker = _DirectoryLoader(abf_files, list(self._cell.recordings.keys()))
+        worker = _DirectoryLoader(
+            abf_files, list(self._cell.recordings.keys()), self._default_current_source
+        )
         worker.moveToThread(thread)
 
         # dlg is a main-thread QObject, so cross-thread signals to its slots are
@@ -2632,8 +2767,13 @@ def launch_viewer(
     cell_id: str | None = None,
     lowpass_hz: float | None = None,
     epoch_index: int | None = None,
+    current_source=None,
 ) -> None:
     """Open TraceViewer from a single ABF file or a directory.
+
+    ``current_source`` ("command" or an ADC channel index) applies to every
+    file loaded, including ones opened later from the File menu; None means
+    the protocol waveform.
 
     Parameters
     ----------
@@ -2655,7 +2795,7 @@ def launch_viewer(
         filepath = Path(filepath)
         cid = cell_id or filepath.stem
         cell = Cell(cell_id=cid, output_dir=filepath.parent)
-        cell.add_recording(filepath)
+        cell.add_recording(filepath, current_source=current_source or "command")
         # Create a default collection with all sweeps
         rec = cell.recordings[filepath.stem]
         sweeps = [{"filename": filepath.stem, "sweep_index": i}
@@ -2668,7 +2808,7 @@ def launch_viewer(
         cell = Cell(cell_id=cid, output_dir=directory)
         for abf_path in sorted(directory.glob("*.abf")):
             try:
-                cell.add_recording(abf_path)
+                cell.add_recording(abf_path, current_source=current_source or "command")
             except Exception:
                 pass
 
@@ -2684,17 +2824,20 @@ def launch_viewer(
         if not dir_path:
             return
         launch_viewer(directory=dir_path, cell_id=cell_id, lowpass_hz=lowpass_hz,
-                      epoch_index=epoch_index)
+                      epoch_index=epoch_index, current_source=current_source)
         return
 
-    viewer = TraceViewer(cell, step_epoch_index=epoch_index, lowpass_hz=lowpass_hz)
+    viewer = TraceViewer(cell, step_epoch_index=epoch_index, lowpass_hz=lowpass_hz,
+                         current_source=current_source)
     viewer.run()
 
 
 def launch_from_cell(cell, lowpass_hz: float | None = None,
-                     epoch_index: int | None = None) -> None:
+                     epoch_index: int | None = None,
+                     current_source=None) -> None:
     """Open TraceViewer from an existing Cell object."""
-    viewer = TraceViewer(cell, step_epoch_index=epoch_index, lowpass_hz=lowpass_hz)
+    viewer = TraceViewer(cell, step_epoch_index=epoch_index, lowpass_hz=lowpass_hz,
+                         current_source=current_source)
     viewer.run()
 
 
@@ -2714,22 +2857,36 @@ def main() -> None:
                         help="Lowpass filter cutoff in Hz (default: from ~/.wholecell/settings.json)")
     parser.add_argument("--epoch", type=int, default=None,
                         help="Step epoch index (auto-detected if omitted)")
+    parser.add_argument("--current-source", type=parse_current_source, default=None,
+                        metavar="{command,N}",
+                        help="Injected current from the protocol waveform ('command', "
+                             "default) or recorded ADC channel N for every loaded file. "
+                             "For a session, overrides the saved choice only if given. "
+                             "Changeable per file under File > Use current values from.")
     args = parser.parse_args()
+    source = args.current_source
 
     if args.path is None:
-        launch_viewer(lowpass_hz=args.lowpass, epoch_index=args.epoch)
+        launch_viewer(lowpass_hz=args.lowpass, epoch_index=args.epoch,
+                      current_source=source)
     else:
         p = Path(args.path)
         if p.suffix.lower() == ".json":
             from wholecell.core.cell import Cell
             cell = Cell.load_session(p)
-            launch_from_cell(cell, lowpass_hz=args.lowpass, epoch_index=args.epoch)
+            if source is not None:
+                for fname in cell.recordings:
+                    cell.set_current_source(fname, source)
+            launch_from_cell(cell, lowpass_hz=args.lowpass, epoch_index=args.epoch,
+                             current_source=source)
         elif p.is_dir():
             launch_viewer(directory=p, cell_id=args.cell_id,
-                          lowpass_hz=args.lowpass, epoch_index=args.epoch)
+                          lowpass_hz=args.lowpass, epoch_index=args.epoch,
+                          current_source=source)
         else:
             launch_viewer(filepath=p, cell_id=args.cell_id,
-                          lowpass_hz=args.lowpass, epoch_index=args.epoch)
+                          lowpass_hz=args.lowpass, epoch_index=args.epoch,
+                          current_source=source)
 
 
 if __name__ == "__main__":

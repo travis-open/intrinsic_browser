@@ -34,8 +34,38 @@ class UnitsRescaledWarning(UserWarning):
     """Channel-0 units were mislabelled and the data was rescaled."""
 
 
+class CurrentSourceWarning(UserWarning):
+    """The requested current source is unavailable or looks suspicious."""
+
+
 # Never deduplicate: one warning per file per analysis call is the point.
 warnings.simplefilter("always", UnitsRescaledWarning)
+warnings.simplefilter("always", CurrentSourceWarning)
+
+
+# Current source key for the protocol (DAC command) waveform. Any other source
+# is an int: the ADC channel index of a recorded current channel.
+COMMAND_SOURCE = "command"
+
+
+def parse_current_source(value: str | int) -> str | int:
+    """Normalise a current-source spec: ``"command"`` or a channel index >= 1."""
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in (COMMAND_SOURCE, "protocol", "dac"):
+            return COMMAND_SOURCE
+        try:
+            value = int(v)
+        except ValueError:
+            raise ValueError(
+                f"Invalid current source {value!r}: use 'command' or a channel number."
+            ) from None
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < 1:
+        raise ValueError(
+            f"Invalid current source {value!r}: channel must be >= 1 "
+            "(channel 0 is the membrane voltage)."
+        )
+    return int(value)
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +173,11 @@ class Recording:
     >>> qc = rec.qc_metrics[0]
     """
 
-    def __init__(self, filepath: str | Path) -> None:
+    def __init__(
+        self,
+        filepath: str | Path,
+        current_source: str | int = COMMAND_SOURCE,
+    ) -> None:
         self.filepath = Path(filepath).resolve()
         if not self.filepath.exists():
             raise FileNotFoundError(f"ABF file not found: {self.filepath}")
@@ -151,6 +185,12 @@ class Recording:
         self._abf = None          # pyabf.ABF instance, loaded lazily
         self._qc_metrics: list[SweepQCMetrics] = []
         self._epochs_cache: dict[int, list[EpochInfo]] = {}
+        # Where injected current comes from: COMMAND_SOURCE (the protocol's DAC
+        # waveform, the default) or an ADC channel index >= 1 (a recorded
+        # current channel). Set via set_current_source after loading.
+        self._current_source: str | int = COMMAND_SOURCE
+        self._command_cache: dict[int, np.ndarray] = {}
+        self._warned_current_units = False
 
         # Per-sweep epoch waveforms, built once (see _load). pyabf rebuilds this
         # table on every setSweep() and each build iterates all sweeps, which is
@@ -162,6 +202,81 @@ class Recording:
         self._fixed_length_sweeps = True
 
         self._load()
+        if current_source != COMMAND_SOURCE:
+            self.set_current_source(current_source)
+
+    # ------------------------------------------------------------------
+    # Current source
+    # ------------------------------------------------------------------
+
+    @property
+    def current_source(self) -> str | int:
+        """Active current source: ``"command"`` or a recorded ADC channel index."""
+        return self._current_source
+
+    @property
+    def current_source_label(self) -> str:
+        """Human-readable name of the active current source."""
+        return dict(self.available_current_sources())[self._current_source]
+
+    def available_current_sources(self) -> list[tuple[str | int, str]]:
+        """Return ``(key, label)`` for every usable current source in this file.
+
+        Always starts with the protocol waveform; then one entry per ADC
+        channel after channel 0 (channel 0 is the membrane voltage).
+        """
+        sources: list[tuple[str | int, str]] = [
+            (COMMAND_SOURCE, "Protocol waveform")
+        ]
+        for ch in range(1, self._abf.channelCount):
+            name = self._abf.adcNames[ch] if ch < len(self._abf.adcNames) else ""
+            units = self._abf.adcUnits[ch] if ch < len(self._abf.adcUnits) else ""
+            label = f"Ch {ch}: {name}".rstrip(": ")
+            if units:
+                label += f" ({units})"
+            sources.append((ch, label))
+        return sources
+
+    def set_current_source(self, source: str | int, strict: bool = False) -> str | int:
+        """Choose where injected current is read from.
+
+        Parameters
+        ----------
+        source : "command" or int
+            ``"command"`` for the protocol waveform, or an ADC channel index.
+            Numeric strings (e.g. ``"1"`` from a CLI flag) are accepted.
+        strict : bool
+            If True, raise ``ValueError`` when the channel is not in this file.
+            Otherwise fall back to the protocol waveform with a warning.
+
+        Returns
+        -------
+        The source actually applied.
+        """
+        source = parse_current_source(source)
+        valid = {key for key, _ in self.available_current_sources()}
+        if source not in valid:
+            msg = (
+                f"'{self.filename_full}' has no ADC channel {source} "
+                f"({self._abf.channelCount} channel(s)); using the protocol waveform."
+            )
+            if strict:
+                raise ValueError(msg)
+            warnings.warn(msg, CurrentSourceWarning, stacklevel=2)
+            source = COMMAND_SOURCE
+        if source != self._current_source:
+            self._current_source = source
+            self._warned_current_units = False
+            # Holding current in the QC metrics depends on the source.
+            self._qc_metrics = [
+                self._compute_qc(i) for i in range(self.n_sweeps)
+            ]
+        return source
+
+    def get_current_trace(self, sweep_index: int) -> np.ndarray:
+        """Return the injected-current trace (pA) from the active source."""
+        self._validate_sweep_index(sweep_index)
+        return self._get_current_array(sweep_index)
 
     # ------------------------------------------------------------------
     # Properties
@@ -254,15 +369,14 @@ class Recording:
 
     @property
     def c_label(self) -> str:
-        """Label for the secondary display channel.
+        """Label for the injected-current trace from the active source.
 
-        Uses sweepLabelY of channel 1 when a second ADC channel is present
-        (matching what _get_current_trace plots), otherwise falls back to the
-        DAC command label (sweepLabelC) for single-channel recordings.
+        The recorded channel's sweepLabelY when a channel is selected,
+        otherwise the DAC command label (sweepLabelC).
         """
         try:
-            if self._abf.channelCount > 1:
-                self._abf.setSweep(0, channel=1)
+            if self._current_source != COMMAND_SOURCE:
+                self._abf.setSweep(0, channel=self._current_source)
                 return self._abf.sweepLabelY
             self._abf.setSweep(0, channel=0)
             return self._abf.sweepLabelC
@@ -302,8 +416,8 @@ class Recording:
         voltage : np.ndarray, shape (n_samples,)
             Membrane voltage in mV (filtered if lowpass_hz is given).
         current : np.ndarray, shape (n_samples,)
-            Injected current in pA. Will be an array of NaN if no current
-            channel is present in the file.
+            Injected current in pA from the active current source (the
+            protocol waveform by default; see ``set_current_source``).
 
         Raises
         ------
@@ -415,10 +529,14 @@ class Recording:
     def get_command_waveform(self, sweep_index: int) -> np.ndarray:
         """Return the synthesised DAC command waveform for one sweep.
 
-        Uses pyabf's ``sweepC``, which correctly handles all epoch types
-        (Step, Ramp, Pulse, etc.) by reading the protocol's epoch table.
-        This is the right source to use when no recorded current channel is
-        present in the file.
+        Equivalent to pyabf's ``sweepC`` (DAC 0, holding level included), which
+        handles all epoch types (Step, Ramp, Pulse, etc.) from the protocol's
+        epoch table. Always the protocol waveform, regardless of the active
+        current source.
+
+        For epoch-table protocols the waveform is built from the epoch table
+        cached at load time and memoised per sweep; ``sweepC`` itself rebuilds
+        the whole table on every call, which is O(n_sweeps) per sweep.
 
         Parameters
         ----------
@@ -430,8 +548,32 @@ class Recording:
             Command waveform in the DAC units (pA for current clamp).
         """
         self._validate_sweep_index(sweep_index)
+        cached = self._command_cache.get(sweep_index)
+        if cached is None:
+            cached = self._build_command_waveform(sweep_index)
+            self._command_cache[sweep_index] = cached
+        return cached.copy()
+
+    def _build_command_waveform(self, sweep_index: int) -> np.ndarray:
+        """Build one sweep's DAC 0 waveform (see get_command_waveform)."""
+        if self._fixed_length_sweeps and self._epoch_waveforms is not None:
+            try:
+                if self._abf.abfVersion["major"] == 1:
+                    source = self._abf._headerV1.nWaveformSource[0]
+                    enabled = self._abf._headerV1.nWaveformEnable[0]
+                else:
+                    source = self._abf._dacSection.nWaveformSource[0]
+                    enabled = self._abf._dacSection.nWaveformEnable[0]
+                if enabled and source == 1:  # epoch-table waveform
+                    wave = np.asarray(
+                        self._epoch_waveforms[sweep_index].getWaveform(), dtype=float
+                    )
+                    return wave[: self._abf.sweepPointCount]
+            except Exception:
+                pass
+        # Disabled DAC, stimulus file, variable-length sweeps, ...: let pyabf do it.
         self._abf.setSweep(sweep_index)
-        return self._abf.sweepC.copy()
+        return np.asarray(self._abf.sweepC, dtype=float).copy()
 
     def get_epoch_arrays(
         self,
@@ -483,6 +625,7 @@ class Recording:
             "recorded_at": recorded_at.isoformat() if recorded_at else None,
             "protocol_name": self.protocol_name,
             "primary_units": self.primary_units,
+            "current_source": self._current_source,
         }
 
     # ------------------------------------------------------------------
@@ -592,14 +735,21 @@ class Recording:
         )
 
     def _get_current_array(self, sweep_index: int) -> np.ndarray:
-        """Return the current channel array, or NaN array if unavailable."""
-        if self._abf.channelCount > 1:
-            try:
-                return self._channel_data(sweep_index, channel=1).copy()
-            except Exception:
-                pass
-        n = int(self.sweep_duration_s * self.sampling_rate_hz)
-        return np.full(n, np.nan)
+        """Return the injected-current trace from the active source."""
+        if self._current_source == COMMAND_SOURCE:
+            return self.get_command_waveform(sweep_index)
+        ch = self._current_source
+        if not self._warned_current_units:
+            self._warned_current_units = True
+            units = self._abf.adcUnits[ch].strip().lower()
+            if units != "pa":
+                warnings.warn(
+                    f"'{self.filename_full}': current channel {ch} units are "
+                    f"'{self._abf.adcUnits[ch]}', expected 'pA'; values are used as-is.",
+                    CurrentSourceWarning,
+                    stacklevel=3,
+                )
+        return self._channel_data(sweep_index, channel=ch).astype(float, copy=True)
 
     def _get_holding_current(
         self,
@@ -607,14 +757,13 @@ class Recording:
         start_sample: int,
         end_sample: int,
     ) -> Optional[float]:
-        """Return mean holding current over a sample window, or None."""
-        if self._abf.channelCount > 1:
-            try:
-                segment = self._channel_data(sweep_index, channel=1)[start_sample:end_sample]
-                if len(segment) > 0:
-                    return float(np.mean(segment))
-            except Exception:
-                pass
+        """Return mean current over a sample window, or None if it fails."""
+        try:
+            segment = self._get_current_array(sweep_index)[start_sample:end_sample]
+            if len(segment) > 0:
+                return float(np.mean(segment))
+        except Exception:
+            pass
         return None
 
     def _epochs_from_waveform(self, se) -> list[EpochInfo]:
